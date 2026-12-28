@@ -21,6 +21,7 @@ from .export import PARTS, needs_stopped, write_export
 from .mods import find_mods
 from .remote import Remote, unpack_mods
 from .secret import HIDDEN, is_secret, redact
+from .startup import StartWatch
 from .textfile import check_writable
 
 FOLLOW_SECONDS = 0.5
@@ -76,8 +77,19 @@ def do_start(server, args):
         raise Problem("The server is already running.")
     say(f"Starting {server.title} ...")
     if server.run != "direct":
+        try:
+            watch = StartWatch(control, server.server.console_log_path)
+        except Problem as problem:
+            control.start()
+            warn(f"{problem}. So it is not known when players can join.")
+            return
         control.start()
-        say("Started. It can take minutes until players can join.")
+        try:
+            watch.wait()
+        except StartTimeout as problem:
+            warn(problem)
+            return
+        say("Started. Players can join.")
         return
     password = None
     if not server.server.db_path.exists():

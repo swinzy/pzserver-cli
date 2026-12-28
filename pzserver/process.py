@@ -10,6 +10,7 @@ from pathlib import Path
 
 from .errors import Problem, StartTimeout
 from .game import link_game
+from .secret import redact
 
 STARTED = "*** SERVER STARTED ****"
 PASSWORD_PROMPTS = ("Enter new administrator password", "Confirm the password", "Wrong password, confirm the password")
@@ -147,7 +148,7 @@ class Process:
             if STARTED in log:
                 return
             if not running:
-                raise Problem(f"The server did not start. The end of its log:\n{log[-3000:]}")
+                raise Problem(f"The server did not start. The end of its log:\n{redact(log[-3000:])}")
             prompts = sum(log.count(prompt) for prompt in PASSWORD_PROMPTS[:2])
             if prompts > answered:
                 if self._password is None:

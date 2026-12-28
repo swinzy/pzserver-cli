@@ -44,4 +44,4 @@ print(control.read_log())
 - This package never writes to `program`, but the game downloads Workshop items into it. Servers that share one and use the Workshop need `own_workshop=True`: they disturb each other's downloads otherwise.
 - The admin password is typed into the console and never becomes an argument.
 
-`SystemdUnit(unit, user=True)` and `Container(name, engine=None, save=None)` have `is_running()`, `state()`, `start()` and `stop()`. `save` is called before the container stops; if it raises `Problem`, the container goes on running unless `force=True`.
+`SystemdUnit(unit, user=True)` and `Container(name, engine=None, save=None)` have `is_running()`, `state()`, `start()` and `stop()`. They return at once from `start()`; to wait until players can join, make a `StartWatch(control, server.console_log_path)` before `start()` and call its `wait(timeout)` after it. `save` is called before the container stops; if it raises `Problem`, the container goes on running unless `force=True`.

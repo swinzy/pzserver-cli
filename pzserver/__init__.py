@@ -10,9 +10,10 @@ from .process import Process
 from .sandbox import SandboxFile
 from .secret import is_secret, redact
 from .server import Server
+from .startup import StartWatch
 from .systemd import SystemdUnit
 
 __version__ = "0.1.0"
 
-__all__ = ["Container", "IniFile", "Mod", "ModList", "Problem", "Process", "SandboxFile", "Server", 
-           "StartTimeout", "SystemdUnit", "find_mods", "is_secret", "read_mod", "redact"]
+__all__ = ["Container", "IniFile", "Mod", "ModList", "Problem", "Process", "SandboxFile", "Server",
+           "StartTimeout", "StartWatch", "SystemdUnit", "find_mods", "is_secret", "read_mod", "redact"]
