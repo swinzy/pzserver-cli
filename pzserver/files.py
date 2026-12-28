@@ -82,9 +82,15 @@ class ServerFiles:
             os.close(handle)
             raise Problem(f"Not a file: {text}")
         file = os.fdopen(handle, "rb")
-        is_text = b"\0" not in file.read(SNIFF_BYTES)
-        file.seek(0)
-        return file, is_text
+        return file, looks_like_text(file)
+
+
+def looks_like_text(file):
+    """Leaves the file at its start."""
+    file.seek(0)
+    is_text = b"\0" not in file.read(SNIFF_BYTES)
+    file.seek(0)
+    return is_text
 
 
 def clean_lines(file):

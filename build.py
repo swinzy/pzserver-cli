@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Builds dist/pz-server: the whole tool as one file that Python runs directly."""
+import os
 import shutil
 import tempfile
 import zipapp
@@ -13,5 +14,8 @@ with tempfile.TemporaryDirectory() as temp:
     shutil.copy(HERE / "pzserver" / "__main__.py", temp)
     shutil.copy(HERE / "LICENSE", temp)
     TARGET.parent.mkdir(exist_ok=True)
-    zipapp.create_archive(temp, TARGET, interpreter="/usr/bin/env python3", compressed=True)
+    # Swapped in at the end, so that a running copy never sees half a file.
+    new = TARGET.with_name(f"{TARGET.name}.{os.getpid()}")
+    zipapp.create_archive(temp, new, interpreter="/usr/bin/env python3", compressed=True)
+    new.replace(TARGET)
 print(TARGET)

@@ -1,9 +1,11 @@
 """The command pz-server."""
 import argparse
+import contextlib
 import getpass
 import os
 import select
 import shlex
+import shutil
 import signal
 import sys
 import tempfile
@@ -12,9 +14,10 @@ from collections import deque
 from datetime import datetime
 from pathlib import Path
 
-from . import __version__, profile
+from . import __version__, manage, profile
 from . import files as filelib
 from .errors import Problem, StartTimeout
+from .export import PARTS, needs_stopped, write_export
 from .mods import find_mods
 from .remote import Remote, unpack_mods
 from .secret import HIDDEN, is_secret, redact
@@ -393,6 +396,121 @@ def do_get_file(server, args):
         say(str(target))
 
 
+# Export
+
+def export_target(args, title):
+    target = Path(args.output or ".").expanduser()
+    return target / f"{title}-{datetime.now():%Y-%m-%d-%H%M%S}.tar.gz" if target.is_dir() else target
+
+
+def do_export(server, args):
+    parts = tuple(dict.fromkeys(args.parts or ["settings"]))
+
+    def pack(out):
+        def write():
+            write_export(server.server, out, server.title, parts, args.with_secrets, [server.log_path])
+        if needs_stopped(parts, args.with_secrets):
+            change(server, args, write)
+        else:
+            write()
+
+    if args.output == "-":
+        # The output is the file, so messages go to the other stream. The server starts again before the file is sent.
+        out = sys.stdout.buffer
+        with contextlib.redirect_stdout(sys.stderr), tempfile.TemporaryFile(dir=server.server.data) as file:
+            pack(file)
+            file.seek(0)
+            shutil.copyfileobj(file, out)
+            out.flush()
+        return
+    target = export_target(args, server.title)
+    filelib.save_as(target, pack)
+    say_exported(target, args)
+
+
+def say_exported(target, args):
+    say(f"{target} ({show_size(target.stat().st_size)})")
+    if args.with_secrets:
+        warn("it holds passwords, tokens and player accounts. Do not share it.")
+    elif "logs" in args.parts:
+        warn("the logs hold player names, Steam IDs, IP addresses and chat.")
+
+
+def show_size(size):
+    for unit in ("B", "KB", "MB"):
+        if size < 1000:
+            return f"{size:.0f} {unit}"
+        size /= 1000
+    return f"{size:.1f} GB"
+
+
+# The list of servers
+
+def given_values(args):
+    return {key: profile.value_of(key, text) for key in (*profile.KEYS, *profile.REMOTE_KEYS)
+            if (text := getattr(args, f"set_{key}", None)) is not None}
+
+
+def do_list_servers(args):
+    rows = []
+    for name in profile.names():
+        try:
+            server = profile.load(name)
+            if isinstance(server, Remote):
+                rows.append((name, "on another machine", f"ssh:{server.address}"))
+                continue
+            rows.append((name, "running" if server.control.is_running() else "stopped", str(server.server.data)))
+        except Problem as problem:
+            rows.append((name, "?", str(problem)))
+    if not rows:
+        say("No servers. Use: pz-server servers add, or servers create")
+    wide = [max((len(row[i]) for row in rows), default=0) for i in (0, 1)]
+    for name, state, where in rows:
+        say(f"{name:<{wide[0]}}  {state:<{wide[1]}}  {where}")
+
+
+def do_add_server(args):
+    manage.add(args.name, given_values(args))
+    say(f"Added {args.name}. Its files were not changed.")
+
+
+def do_create_server(args):
+    say(f"Creating {args.name} ...")
+    for note in manage.create(args.name, given_values(args), args.source, args.with_save):
+        say(note)
+    say(f"Created in {profile.load(args.name).server.data}\nStart it with: pz-server -s {args.name} start")
+
+
+def do_edit_server(args):
+    if len(args.changes) % 2:
+        raise Problem("Give a value for each key. \"\" removes a key.")
+    changes = {key: profile.value_of(key, text or "") if text else None
+               for key, text in zip(args.changes[::2], args.changes[1::2])}
+    for key in changes:
+        if key not in profile.KEYS and key not in profile.REMOTE_KEYS:
+            raise Problem(f"Unknown key {key}.")
+    say(f"Changed {args.name}." if manage.edit(args.name, changes) else "Nothing to change.")
+
+
+def do_forget_server(args):
+    text = profile.forget(args.name)
+    say(f"{args.name} is off the list. Its files stay where they are. The description was:\n{text.rstrip()}")
+
+
+def do_delete_server(args):
+    folder, unknown = manage.plan_delete(args.name, args.force)
+    if not sys.stdin.isatty():
+        raise Problem("Deleting asks for the name of the server, so run this in a terminal.")
+    say(f"This deletes the world, settings, local mods and logs of {args.name} for good:\n"
+        f"{folder} ({show_size(manage.size_of(folder))})")
+    if unknown:
+        say(f"Also in this folder, and not from the game: {', '.join(unknown)}")
+    if input("Type the name of the server to delete it: ") != args.name:
+        raise Problem("That is not the name. Nothing was deleted.")
+    manage.delete(args.name, args.force)
+    say("Deleted. The game server itself is still there.")
+
+
 # Other machines
 
 def without_server(argv):
@@ -429,6 +547,17 @@ def run_remote(remote, args, argv):
         filelib.save_as(target, write)
         say(str(target))
         return code
+    if args.action is do_export and args.output != "-":
+        def fetch(out):
+            nonlocal code
+            options = [*(["-r"] if args.restart else []), *(["--with-secrets"] if args.with_secrets else [])]
+            code = remote.run(["export", *options, "-o", "-", *args.parts], stdout=out)
+            if code:
+                raise Problem("Nothing was exported.")
+        code, target = 0, export_target(args, remote.title)
+        filelib.save_as(target, fetch)
+        say_exported(target, args)
+        return code
     # These may ask for a password.
     asks = args.action in (do_start, do_restart) or getattr(args, "restart", False) or \
         (args.action is do_set and args.value is None)
@@ -454,27 +583,38 @@ def do_install_host(args):
             say("Nothing was copied.")
             return
     remote.install()
-    say("Copied. Describe the server there in ~/.config/pz-server/<name>.toml")
+    say("Copied. Describe the server there with: pz-server servers add")
 
 
 def serve(args):
-    """Runs the one command that came over SSH, if it only reads. The key's entry in authorized_keys starts this."""
+    """Runs the one command that came over SSH, if the key may. The key's entry in authorized_keys starts this."""
     try:
         argv = shlex.split(os.environ.get("SSH_ORIGINAL_COMMAND", ""))[1:]  # the first word is the path of pz-server
     except ValueError:
         raise Problem("Cannot understand the command.") from None
     if not argv:
-        raise Problem("This key only runs pz-server commands that read.")
+        raise Problem("This key only runs pz-server commands" + (" that read." if args.read_only else "."))
     wanted = parser().parse_args(argv)
-    if not getattr(wanted, "read_only", False) or getattr(wanted, "show_secrets", False):
+    if getattr(wanted, "show_secrets", False) or getattr(wanted, "with_secrets", False):
+        raise Problem("This key may only read, and without secrets." if args.read_only
+                      else "This key may not see secrets.")
+    if args.read_only and not getattr(wanted, "read_only", False):
         raise Problem("This key may only read, and without secrets.")
+    # These could run or replace any program of this user.
+    if wanted.group in ("servers", "hosts", "serve"):
+        raise Problem(f"This key may not use \"{wanted.group}\".")
+    if wanted.action is do_install_mods and not wanted.packed:
+        raise Problem("This key may only install mods that it sends.")
     if args.server and wanted.server not in (None, args.server):
-        raise Problem(f"This key may only read {args.server}.")
+        raise Problem(f"This key may only use {args.server}.")
     server = profile.load(args.server or wanted.server)
     if isinstance(server, Remote):
         raise Problem(f"{server.title} is on another machine.")
+    # Never write a file here that the other side names.
     if wanted.action is do_get_file:
-        wanted.target = "-"  # never write here
+        wanted.target = "-"
+    if wanted.action is do_export:
+        wanted.output = "-"
     wanted.action(server, wanted)
 
 
@@ -555,13 +695,39 @@ def parser():
     for command in (show, get_file):
         command.add_argument("--show-secrets", action="store_true", help="do not hide passwords and tokens")
 
+    export = add(groups, "export", do_export, "pack settings, logs or saves into one file", restart=True)
+    export.add_argument("parts", nargs="*", metavar="PART", help=f"{', '.join(PARTS)} (default: settings)")
+    export.add_argument("-o", "--output", metavar="FILE", help="a folder or a new file; - for the output")
+    export.add_argument("--with-secrets", action="store_true",
+                        help="also passwords, tokens and player accounts, for a full backup")
+
+    servers = groups.add_parser("servers", help="the list of servers").add_subparsers(
+        dest="command", required=True, metavar="COMMAND")
+    add(servers, "list", do_list_servers, "show all servers")
+    known = add(servers, "add", do_add_server, "add an existing server to the list")
+    new = add(servers, "create", do_create_server, "make a new server")
+    change_server = add(servers, "edit", do_edit_server, "change how a server is described")
+    forget = add(servers, "forget", do_forget_server, "take a server off the list, but keep its files")
+    delete = add(servers, "delete", do_delete_server, "delete a server and its files for good")
+    for command in (known, new, change_server, forget, delete):
+        command.add_argument("name", metavar="SERVER")
+    for command, keys in ((known, (*profile.KEYS, *profile.REMOTE_KEYS)), (new, manage.CREATE_KEYS)):
+        for key in keys:
+            command.add_argument(f"--{key.replace('_', '-')}", dest=f"set_{key}", metavar="VALUE",
+                                 help=profile.ABOUT[key])
+    new.add_argument("--from", dest="source", metavar="SERVER|FILE",
+                     help="copy settings and mods from this server or export")
+    new.add_argument("--with-save", action="store_true", help="also copy the world and the player accounts")
+    change_server.add_argument("changes", nargs="+", metavar="KEY VALUE", help="\"\" as the value removes the key")
+    delete.add_argument("--force", action="store_true", help="also a server that was added, not created")
+
     hosts = groups.add_parser("hosts", help="other machines").add_subparsers(
         dest="command", required=True, metavar="COMMAND")
     host = hosts.add_parser("install", help="copy pz-server to the machine of a server")
     host.add_argument("name", metavar="SERVER")
     host.add_argument("-y", "--yes", action="store_true", help="do not ask")
-    only = groups.add_parser("serve", help="run the command of an SSH key that may only read")
-    only.add_argument("--read-only", action="store_true", required=True)
+    only = groups.add_parser("serve", help="run the command of a restricted SSH key")
+    only.add_argument("--read-only", action="store_true", help="only commands that change nothing")
     return top
 
 
@@ -569,13 +735,19 @@ def run(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     args = parser().parse_args(argv)
     try:
+        if args.group in ("hosts", "servers") and args.server:
+            raise Problem(f"\"{args.group}\" is for this machine. Leave out -s, and name the server at the end.")
         if args.group == "hosts":
             do_install_host(args)
         elif args.group == "serve":
             serve(args)
+        elif args.group == "servers":
+            args.action(args)
         else:
             if args.group == "mods" and args.command == "install" and bool(args.names) == args.packed:
                 raise Problem("Name the folders of the mods.")
+            if args.group == "export" and set(args.parts) - set(PARTS):
+                raise Problem(f"An export has these parts: {', '.join(PARTS)}")
             server = profile.load(args.server)
             if isinstance(server, Remote):
                 sys.exit(run_remote(server, args, argv))

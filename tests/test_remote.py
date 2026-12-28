@@ -1,6 +1,7 @@
 import os
 import subprocess
 import sys
+import tarfile
 import unittest
 from pathlib import Path
 
@@ -18,6 +19,9 @@ export HOME="$REMOTE_HOME"; unset XDG_CONFIG_HOME
 if [ "$host" = reader ]; then
     SSH_ORIGINAL_COMMAND="$*" exec "$HOME/.local/bin/pz-server" serve --read-only
 fi
+if [ "$host" = writer ]; then
+    SSH_ORIGINAL_COMMAND="$*" exec "$HOME/.local/bin/pz-server" -s zomboid serve
+fi
 exec sh -c "$*"
 '''
 
@@ -31,7 +35,7 @@ class RemoteTest(FolderTest):
         super().setUp()
         self.home, self.there = self.folder / "home", self.folder / "there"
         write(self.folder / "bin/ssh", SSH).chmod(0o755)
-        for name, host in (("main", "main"), ("reader", "reader"), ("down", "down")):
+        for name, host in (("main", "main"), ("reader", "reader"), ("writer", "writer"), ("down", "down")):
             write(self.home / f".config/pz-server/{name}.toml", f'host = "ssh:{host}"\nserver = "zomboid"\n')
         write(self.there / ".config/pz-server/zomboid.toml", f'program = "{self.program}"\ndata = "{self.data}"\n')
         write(self.data / "Logs/big.txt", "".join(f"line {i}\n" for i in range(50)))
@@ -86,6 +90,26 @@ class RemoteTest(FolderTest):
         self.assertEqual([p.name for p in out.iterdir()], ["servertest.ini"])
         self.assertEqual(self.tool("main", "files", "show", "--tail", "1", "data/Logs/big.txt"), "line 49\n")
 
+    def test_export(self):
+        self.install()
+        write(self.data / "Saves/Multiplayer/servertest/x.bin", "x")
+        self.tool("main", "start")
+        out = self.folder / "out"
+        out.mkdir()
+        self.assertIn("Nothing was exported", self.tool("main", "export", "saves", "-o", str(out), code=1))
+        self.assertEqual(list(out.iterdir()), [])
+        self.assertIn("Players can join", self.tool("main", "export", "settings", "saves", "-r", "-o", str(out)))
+        file, = out.iterdir()
+        with tarfile.open(file) as archive:
+            names = archive.getnames()
+        self.assertIn("zomboid/Saves/Multiplayer/servertest/x.bin", names)
+        self.assertEqual(file.stat().st_mode & 0o777, 0o600)
+        self.assertIn("Export it first", self.tool(None, "servers", "create", "new", "--from", "main",
+                                                   "--program", str(self.program), code=1))
+        self.assertIn("Created", self.tool(None, "servers", "create", "new", "--from", str(file),
+                                           "--program", str(self.program), "--with-save"))
+        self.tool("main", "stop")
+
     def test_read_only(self):
         self.install()
         before = {p: p.read_bytes() for p in self.data.rglob("*") if p.is_file()}
@@ -98,12 +122,14 @@ class RemoteTest(FolderTest):
         for args in (("start",), ("stop",), ("restart",), ("send", "quit"), ("config", "set", "PVP", "true"),
                      ("config", "get", "Password", "--show-secrets"), ("mods", "remove", "A"),
                      ("mods", "add", "1", "B"), ("mods", "install", str(mod)), ("mods", "order", "A"),
+                     ("export",), ("export", "-o", "-"),
                      ("files", "show", "data/Server/servertest.ini", "--show-secrets"),
                      ("files", "get", "data/Server/servertest.ini", "-", "--show-secrets")):
             with self.subTest(args=args):
                 self.assertIn("may only read", self.tool("reader", *args, code=1))
         # What someone could send without pz-server.
         for line in ("", "sh", "pz-server serve --read-only", "pz-server hosts install main --yes", "x; id", "x 'a",
+                     "x servers list", "x servers forget zomboid", "x servers delete zomboid --force",
                      f"x -s zomboid files get data/Logs/big.txt {self.folder}/stolen"):
             with self.subTest(line=line):
                 done = subprocess.run(["ssh", "--", "reader", line], capture_output=True, text=True)
@@ -112,6 +138,29 @@ class RemoteTest(FolderTest):
                 if "files get" not in line:
                     self.assertNotEqual(done.returncode, 0)
         self.assertEqual(before, {p: p.read_bytes() for p in self.data.rglob("*") if p.is_file()})
+        self.assertIn("for this machine", self.tool("main", "servers", "delete", "zomboid", code=1))
+        self.assertIn("zomboid: stopped", self.tool("main", "status"))
+
+    def test_restricted_key_that_may_write(self):
+        self.install()
+        self.assertIn("32 -> 8", self.tool("writer", "config", "set", "MaxPlayers", "8"))
+        self.assertIn("Players can join", self.tool("writer", "start"))
+        self.assertIn("Players can join", self.tool("writer", "mods", "install", "-r", str(make_mod(self.folder / "M", "M"))))
+        self.assertIn("Stopped", self.tool("writer", "stop"))
+        out = self.folder / "out"
+        out.mkdir()
+        self.tool("writer", "export", "-o", str(out))
+        self.assertEqual(len(list(out.iterdir())), 1)
+        for args in (("config", "get", "Password", "--show-secrets"), ("export", "--with-secrets", "-o", str(out / "x"))):
+            self.assertIn("may not see secrets", self.tool("writer", *args, code=1))
+        stolen = self.folder / "stolen"
+        for line in ("", "sh", "x; id", "x serve", "x hosts install main --yes", "x servers list",
+                     "x servers delete zomboid --force", f"x mods install {self.folder}/M", "x -s other status",
+                     f"x files get data/Logs/big.txt {stolen}", f"x export -o {stolen}"):
+            with self.subTest(line=line):
+                done = subprocess.run(["ssh", "--", "writer", line], capture_output=True)
+                self.assertNotIn(b"uid=", done.stdout)
+                self.assertEqual((done.returncode == 0, stolen.exists()), (str(stolen) in line, False))
 
     def test_follow_ends_with_the_connection(self):
         write(self.data / "pz-server/server.log", "one\n")

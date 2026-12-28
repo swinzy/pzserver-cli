@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 
 from .errors import Problem, StartTimeout
+from .game import link_game
 
 STARTED = "*** SERVER STARTED ****"
 PASSWORD_PROMPTS = ("Enter new administrator password", "Confirm the password", "Wrong password, confirm the password")
@@ -28,15 +29,19 @@ class _Child(subprocess.Popen):
 
 class Process:
     def __init__(self, program, data, name="servertest", state=None, port=None, udp_port=None, steam=True,
-                 memory=None, java_args=(), classpath=(), main_class=None):
-        """program: the installed game server, never written to. state: folder for the log and the console.
+                 memory=None, java_args=(), classpath=(), main_class=None, own_workshop=False):
+        """program: the installed game server. state: folder for the log and the console.
 
         classpath: entries before the game's own. memory: such as 8g; None keeps the game's setting.
+        own_workshop: keep Workshop downloads apart from other servers with the same program folder. The server then
+        runs in a folder of links to the game's files, which is brought up to date at each start.
         """
         self.program = Path(program).resolve()
         self.data = Path(data).resolve()
         self.name = name
         self.state = Path(state).resolve() if state else self.data / "pz-server"
+        self.own_workshop = own_workshop
+        self.game = self.state / "game" if own_workshop else self.program
         self.log_path = self.state / "server.log"
         self.previous_log_path = self.state / "server.log.previous"
         self.console_path = self.state / "console"
@@ -87,7 +92,7 @@ class Process:
             java_args = [a for a in java_args if not a.startswith("-Xmx")] + [f"-Xmx{self.memory}"]
         java_args = [a for a in java_args if not a.startswith("-Dzomboid.steam=")]
         java_args += [MARK, f"-Dzomboid.steam={int(self.steam)}", f"-XX:ErrorFile={self.state}/java-crash-%p.log"]
-        command = [str(self.program / "jre64/bin/java"), *java_args, *self.java_args,
+        command = [str(self.game / "jre64/bin/java"), *java_args, *self.java_args,
                    "-cp", ":".join([*map(str, self.classpath), *classpath]), self.main_class or main_class,
                    f"-cachedir={self.data}", "-servername", self.name]
         if self.port:
@@ -105,7 +110,7 @@ class Process:
         if admin_password is not None and (not admin_password.strip() or "\n" in admin_password):
             raise Problem("The admin password has to be a single line and not empty.")
         command = self._command()
-        libraries = ":".join(str(self.program / part) for part in ("linux64", ".", "jre64/lib"))
+        libraries = ":".join(str(self.game / part) for part in ("linux64", ".", "jre64/lib"))
         try:
             self.data.mkdir(parents=True, exist_ok=True)
             self.state.mkdir(parents=True, exist_ok=True)
@@ -113,6 +118,8 @@ class Process:
                 fcntl.flock(lock, fcntl.LOCK_EX)  # two starts at the same time
                 if self.is_running():
                     raise Problem("The server is already running.")
+                if self.own_workshop:
+                    link_game(self.program, self.game)
                 if self.log_path.exists():
                     self.log_path.replace(self.previous_log_path)
                 self.console_path.unlink(missing_ok=True)
@@ -122,7 +129,7 @@ class Process:
                 try:
                     with open(os.open(self.log_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as log:
                         self._child = _Child(
-                            command, cwd=self.program, stdin=console, stdout=log, stderr=log,
+                            command, cwd=self.game, stdin=console, stdout=log, stderr=log,
                             env={**os.environ, "LD_LIBRARY_PATH": libraries}, start_new_session=True)
                 finally:
                     os.close(console)

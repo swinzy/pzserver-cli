@@ -76,6 +76,13 @@ class IniFile:
         check_range(key, value, self.about(key))
         self._lines[position] = old[:old.index("=") + 1] + value + old[len(old.rstrip("\r\n")):]
 
+    def remove(self, key):
+        """Removes the key and the game's comment above it. The server adds both again with its default."""
+        position = self._position(key)
+        if position is not None:
+            first = position - len(self.about(key).splitlines())
+            del self._lines[first:position + 1]
+
     def text(self):
         return "".join(self._lines)
 

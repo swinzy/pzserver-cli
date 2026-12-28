@@ -1,5 +1,7 @@
 """The servers that the command line knows: one <name>.toml each."""
+import json
 import os
+import re
 import tomllib
 from pathlib import Path
 
@@ -8,14 +10,24 @@ from .errors import Problem
 from .process import Process
 from .rcon import send_command
 from .remote import Remote
-from .server import Server
+from .server import Server, workshop_folder
 from .systemd import SystemdUnit
+from .textfile import read_text, write_text
 
 KEYS = {"program": str, "data": str, "name": str, "workshop": str, "run": str, "console": str,
-        "port": int, "udp_port": int, "steam": bool, "memory": str, "state": str,
+        "port": int, "udp_port": int, "steam": bool, "own_workshop": bool, "memory": str, "state": str,
         "unit": str, "system_unit": bool, "container": str, "engine": str, "rcon_host": str}
 REMOTE_KEYS = {"host": str, "server": str, "command": str}
-RUN_KEYS = {"direct": {"port", "udp_port", "steam", "memory", "state"},
+ABOUT = {"program": "folder of the installed game server", "data": "folder with Server/ and Saves/",
+         "name": "the server's -servername (default: servertest)", "workshop": "folder of the Workshop items",
+         "run": "direct, systemd or container (default: direct)", "console": "fifo or rcon",
+         "port": "instead of DefaultPort in the ini", "udp_port": "instead of UDPPort in the ini",
+         "steam": "true or false", "own_workshop": "true to keep Workshop downloads apart from other servers", "memory": "such as 8g", "state": "folder for the log and the console",
+         "unit": "the systemd unit", "system_unit": "true if it is not a user unit",
+         "container": "name of the container", "engine": "podman or docker", "rcon_host": "address for RCON",
+         "host": "another machine, such as ssh:myserver", "server": "its name on that machine",
+         "command": "where pz-server is on that machine"}
+RUN_KEYS = {"direct": {"port", "udp_port", "steam", "memory", "state", "own_workshop"},
             "systemd": {"unit", "system_unit"},
             "container": {"container", "engine"}}
 
@@ -36,28 +48,110 @@ def check_keys(values, allowed):
             raise Problem(f"{key} has the wrong type")
 
 
+def path_of(name):
+    return config_folder() / f"{name}.toml"
+
+
+def check_new_name(name):
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", name):
+        raise Problem(f"Not a usable name: {name!r}. Use letters, digits, '-', '_' and '.'.")
+    if name in names():
+        raise Problem(f"There is already a server {name}.")
+
+
+def _check_known(name):
+    if name not in names():
+        raise Problem(f"There is no server {name}. Known: {', '.join(names()) or 'none'}")
+
+
 def load(name=None):
     """A Profile, or a Remote for a server on another machine."""
     known = names()
     if name is None:
         if len(known) != 1:
             raise Problem(f"Choose a server with -s: {', '.join(known)}" if known
-                          else f"No server is set up. Describe one in {config_folder()}/<name>.toml")
+                          else "No server is set up. Use: pz-server servers add, or servers create")
         name = known[0]
-    if name not in known:
-        raise Problem(f"There is no server {name}. Known: {', '.join(known) or 'none'}")
-    path = config_folder() / f"{name}.toml"
+    values = load_values(name)
     try:
-        values = tomllib.loads(path.read_text("utf-8"))
-    except (OSError, ValueError) as error:
-        raise Problem(f"Cannot read {path}: {error}") from None
-    try:
-        if "host" in values:
-            check_keys(values, REMOTE_KEYS)
-            return Remote(name, **values)
-        return Profile(name, values)
+        return build(name, values)
     except Problem as problem:
-        raise Problem(f"{path}: {problem}") from None
+        raise Problem(f"{path_of(name)}: {problem}") from None
+
+
+def load_values(name):
+    _check_known(name)
+    try:
+        return tomllib.loads(path_of(name).read_text("utf-8"))
+    except (OSError, ValueError) as error:
+        raise Problem(f"Cannot read {path_of(name)}: {error}") from None
+
+
+def build(name, values):
+    if "host" in values:
+        check_keys(values, REMOTE_KEYS)
+        return Remote(name, **values)
+    return Profile(name, values)
+
+
+def value_of(key, text):
+    """The text as the type that the key needs."""
+    kind = {**KEYS, **REMOTE_KEYS}.get(key)
+    if kind is None:
+        raise Problem(f"unknown key {key}. Known: {', '.join([*KEYS, *REMOTE_KEYS])}")
+    if kind is bool:
+        if text not in ("true", "false"):
+            raise Problem(f"{key} has to be true or false")
+        return text == "true"
+    if kind is int:
+        if not (text.isascii() and text.isdecimal()):
+            raise Problem(f"{key} has to be a number")
+        return int(text)
+    return text
+
+
+def _to_toml(value):
+    return json.dumps(value, ensure_ascii=False)
+
+
+def save_values(name, values):
+    """Writes a new file, or changes only the lines that differ."""
+    build(name, values)
+    path = path_of(name)
+    if not path.exists():
+        write_text(path, "".join(f"{key} = {_to_toml(value)}\n" for key, value in values.items()))
+        return
+    old, lines = load_values(name), read_text(path).splitlines()
+    for key in [*old, *(key for key in values if key not in old)]:
+        if key in old and key in values and old[key] == values[key]:
+            continue
+        found = [i for i, line in enumerate(lines) if re.match(rf"\s*{key}\s*=", line)]
+        if key not in values:
+            lines = [line for i, line in enumerate(lines) if i not in found]
+        elif found:
+            lines[found[0]] = re.sub(r"""(=\s*)("[^"]*"|'[^']*'|[^\s#"']+)""",
+                                     lambda match: match[1] + _to_toml(values[key]), lines[found[0]], count=1)
+        else:
+            lines.append(f"{key} = {_to_toml(values[key])}")
+    text = "".join(line + "\n" for line in lines)
+    try:
+        same = tomllib.loads(text) == values
+    except ValueError:
+        same = False
+    if not same:
+        raise Problem(f"Cannot change {path} by itself. Edit it by hand.")
+    write_text(path, text)
+
+
+def forget(name):
+    """Removes the description only. Returns its text."""
+    _check_known(name)
+    try:
+        text = path_of(name).read_text("utf-8", "replace")
+        path_of(name).unlink()
+    except OSError as error:
+        raise Problem(f"Cannot remove {path_of(name)}: {error.strerror}") from None
+    return text
 
 
 class Profile:
@@ -81,7 +175,8 @@ class Profile:
         name = values.get("name", "servertest")
         if self.run == "direct":
             control = Process(folder["program"], folder["data"], name, folder.get("state"), values.get("port"),
-                              values.get("udp_port"), values.get("steam", True), values.get("memory"))
+                              values.get("udp_port"), values.get("steam", True), values.get("memory"),
+                              own_workshop=values.get("own_workshop", False))
         elif self.run == "container":
             if not values.get("container"):
                 raise Problem("container is missing")
@@ -95,7 +190,10 @@ class Profile:
             raise Problem("console has to be rcon, or fifo with run = \"direct\"")
         self.rcon_host = values.get("rcon_host", "127.0.0.1")
         self.control = control
-        self.server = Server(folder["program"], folder["data"], name, folder.get("workshop"), control)
+        workshop = folder.get("workshop")
+        if self.run == "direct" and control.own_workshop and not workshop:
+            workshop = workshop_folder(control.game)
+        self.server = Server(folder["program"], folder["data"], name, workshop, control)
 
     @property
     def log_path(self):

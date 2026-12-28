@@ -1,8 +1,8 @@
 # pz-server
 
-Manages Project Zomboid (Build 42) dedicated servers from the command line: start and stop, settings, sandbox options, mods and logs.
+Manages Project Zomboid (Build 42) dedicated servers from the command line: start and stop, settings, sandbox options, mods, logs and exports.
 
-**Early version.** It works for Linux servers that it starts itself, that run as a systemd unit, or that run in a Podman or Docker container; on the same machine or over SSH. Creating servers and exports are planned.
+**Early version.** It works for Linux servers that it starts itself, that run as a systemd unit, or that run in a Podman or Docker container; on the same machine or over SSH.
 
 ## Install
 It needs Python 3.11 or later and nothing else.
@@ -12,8 +12,19 @@ python3 build.py
 install dist/pz-server ~/.local/bin/
 ```
 
-## Describe your server
-Write one file for each server, `~/.config/pz-server/<name>.toml`. Run `pz-server` as the user that runs the game server.
+## A new server
+`pz-server` does not install the game. SteamCMD does:
+```bash
+steamcmd +force_install_dir /home/me/pzserver +login anonymous +app_update 380870 validate +quit
+pz-server servers create myserver --program /home/me/pzserver
+pz-server start
+```
+
+## An existing server
+```bash
+pz-server servers add zomboid --program /home/me/pzserver --data /home/me/Zomboid
+```
+Run `pz-server` as the user that runs the game server. The description is in `~/.config/pz-server/<name>.toml`, which you can also write or edit by hand.
 
 A server that `pz-server` starts itself:
 ```toml
@@ -51,6 +62,7 @@ A server on another machine: see [docs/ssh.md](docs/ssh.md).
 | `engine` | `podman` or `docker` (`container`) | the one that has the container |
 | `port`, `udp_port` | ports instead of those in the ini (`direct`) | the ini's |
 | `memory` | such as `"8g"` (`direct`) | the game's setting |
+| `own_workshop` | `true` to keep Workshop downloads apart from other servers with the same `program` (`direct`) | `false`; `servers create` sets `true` |
 | `steam` | `false` to run without Steam (`direct`) | `true` |
 | `state` | folder for the log and the console (`direct`) | `pz-server` in `data` |
 
@@ -78,6 +90,15 @@ files list [PATH] [-R]
 files show PATH [--head LINES | --tail LINES]
 files get PATH [TARGET]
 
+export [settings] [logs] [saves] [-o FILE] [--with-secrets] [-r]
+
+servers list
+servers add SERVER --program FOLDER --data FOLDER [...]
+servers create SERVER [--program FOLDER] [--from SERVER|FILE [--with-save]] [...]
+servers edit SERVER KEY VALUE [KEY VALUE ...]
+servers forget SERVER
+servers delete SERVER [--force]
+
 hosts install SERVER
 ```
 
@@ -94,6 +115,29 @@ hosts install SERVER
 - A new server asks for its admin password at the first start, or takes it from `PZ_ADMIN_PASSWORD`.
 - `files` paths start with `data/` or `program/`. Passwords and tokens in text files are hidden unless you add `--show-secrets`; account databases, keys and `.env` files are not shown.
 - `stop --force` ends a server that does not react, or stops a container whose world cannot be saved. What was not saved is lost.
+
+## Exports
+`export` packs the settings, or the parts that you name, into one `.tar.gz` that only you can read.
+
+| Part | Holds |
+|---|---|
+| `settings` | ini, sandbox options, spawn points and regions, local mods, and the list of enabled mods |
+| `logs` | the logs, with player names, Steam IDs, IP addresses and chat |
+| `saves` | the world with its characters, and what mods keep in `Lua/` and `mod_storage/` |
+
+- Passwords and tokens are hidden. `--with-secrets` keeps them and adds the player accounts: use it for full backups and for moving a server, and do not share that file.
+- `saves` and `--with-secrets` need a stopped server. With `-r` it is stopped, packed and started again.
+- For a server on another machine, the file is saved on yours.
+
+## Several servers
+- `servers create` gives each server its own data folder, `~/.local/share/pz-server/<name>` unless you choose one with `--data`, and ports that no other server on the list uses.
+- **Servers can share one installed game.** Each new server runs in `pz-server/game` in its data folder, which holds hard links to the game's files and its own Workshop downloads. It takes almost no space, and follows updates of the game at the next start. On another disk than the game, it is a full copy.
+- `--from` copies the settings and local mods of another server or an export. `--with-save` also copies the world and the player accounts; the other server has to be stopped. The copy gets its own ports and RCON password, and its Discord token and other tokens are emptied.
+- `servers forget` only takes a server off the list. All its files stay.
+- **`servers delete` deletes the data folder for good**: world, settings, local mods and logs. It shows the folder and its size, and asks you to type the server's name. The installed game stays.
+  - A server that was added, not created, needs `--force`.
+  - It refuses if the server runs, belongs to a systemd unit or container, or if the folder also holds other servers, single-player saves, the game or your home folder.
+- `servers` commands only work on the machine where they run, not over SSH.
 
 ## Use from Python
 See [docs/library.md](docs/library.md).

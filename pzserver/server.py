@@ -11,6 +11,10 @@ from .sandbox import SandboxFile
 APP_ID = "108600"
 
 
+def workshop_folder(program):
+    return Path(program) / "steamapps/workshop/content" / APP_ID
+
+
 class Server:
     def __init__(self, program, data, name="servertest", workshop=None, control=None):
         """data: the folder given with -cachedir. workshop: the folder of the downloaded Workshop items.
@@ -18,7 +22,7 @@ class Server:
         control: a Process or SystemdUnit. With it, nothing can be saved while the server runs.
         """
         self.program, self.data, self.name = Path(program), Path(data), name
-        self.workshop = Path(workshop) if workshop else self.program / "steamapps/workshop/content" / APP_ID
+        self.workshop = Path(workshop) if workshop else workshop_folder(self.program)
         self.control = control
         self.ini_path = self.data / "Server" / f"{name}.ini"
         self.sandbox_path = self.data / "Server" / f"{name}_SandboxVars.lua"
@@ -27,6 +31,11 @@ class Server:
         self.logs_path = self.data / "Logs"
         self.console_log_path = self.data / "server-console.txt"
         self.mods_path = self.data / "mods"
+
+    def settings_paths(self):
+        """The settings files that exist: ini, sandbox options, spawn points and spawn regions."""
+        ends = (".ini", "_SandboxVars.lua", "_spawnpoints.lua", "_spawnregions.lua")
+        return [path for path in (self.data / "Server" / f"{self.name}{end}" for end in ends) if path.is_file()]
 
     def check_stopped(self):
         # The server writes its settings files when it stops, and would undo the change.

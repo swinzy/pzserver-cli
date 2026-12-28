@@ -36,12 +36,12 @@ print(control.read_log())
 ## `read_mod(folder, game_version=None)` and `find_mods(folder, game_version=None)`
 `Mod` has `id`, `name`, `folder`, `info_path`, `requires` and `build41_only`. As the game does, only the newest version folder and then `common/` are read. A mod with nothing but a `mod.info` in its own folder has `build41_only` set.
 
-## `Process(program, data, name="servertest", state=None, port=None, udp_port=None, steam=True, memory=None, java_args=(), classpath=(), main_class=None)`
+## `Process(program, data, name="servertest", state=None, port=None, udp_port=None, steam=True, memory=None, java_args=(), classpath=(), main_class=None, own_workshop=False)`
 - `spawn(admin_password=None)` returns at once; `wait_started(timeout)` follows. `start(timeout, admin_password)` does both.
 - `StartTimeout` means that the server is still starting. It is not stopped.
 - `stop(timeout, force=False)` returns `"quit"`, `"SIGTERM"`, `"SIGKILL"`, or `None` if it did not run. `kill()` ends it like a crash.
 - `pid()`, `is_running()`, `send(line)`, `read_log()`, `log_path`, `previous_log_path`.
-- This package never writes to `program`. Several servers can share one.
+- This package never writes to `program`, but the game downloads Workshop items into it. Servers that share one and use the Workshop need `own_workshop=True`: they disturb each other's downloads otherwise.
 - The admin password is typed into the console and never becomes an argument.
 
 `SystemdUnit(unit, user=True)` and `Container(name, engine=None, save=None)` have `is_running()`, `state()`, `start()` and `stop()`. `save` is called before the container stops; if it raises `Problem`, the container goes on running unless `force=True`.
