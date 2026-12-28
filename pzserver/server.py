@@ -106,16 +106,19 @@ class Server:
                           f"It has: {', '.join(inside)}.")
         return ModList(tuple(dict.fromkeys((*mod_list.mods, *ids))), tuple(dict.fromkeys((*mod_list.items, item))))
 
-    def plan_local(self, mod_list, folder):
-        """(new list, mods to copy). The folder is a project, a mod, or a folder of mods."""
-        found = modlib.find_mods(folder)
-        if not found:
-            raise Problem(f"No mods in {folder}.")
+    def plan_local(self, mod_list, *folders):
+        """(new list, mods to copy). Each folder is a project, a mod, or a folder of mods."""
+        found = []
+        for folder in folders:
+            mods = modlib.find_mods(folder)
+            if not mods:
+                raise Problem(f"No mods in {folder}.")
+            found += mods
         for mod in found:
             self._check_local(mod)
         for key in (lambda mod: mod.id, lambda mod: mod.folder.name):
             if len({key(mod) for mod in found}) != len(found):
-                raise Problem(f"Two mods in {folder} have the same ID or folder name.")
+                raise Problem("Two of these mods have the same ID or folder name.")
         return ModList(tuple(dict.fromkeys((*mod_list.mods, *(m.id for m in found)))), mod_list.items), found
 
     def _check_local(self, mod):

@@ -56,7 +56,7 @@ sandbox list [WORD] | get NAME | set NAME [VALUE] [-r]
 
 mods list
 mods add WORKSHOP_ID [MOD_ID ...] [-r]
-mods add FOLDER [-r]
+mods install FOLDER ... [-r]
 mods enable ID ... [-r]
 mods disable ID ... [-r]
 mods remove ID ... [-r]
@@ -68,6 +68,7 @@ mods order MOD_ID ... [-r]
 - Only the lines that change are rewritten. The previous file is kept next to it as `<file>.bak-pz-server`.
 - Sandbox options in groups are named like `ZombieLore.Speed`. Options of a new mod appear after the server has started with it once.
 - `set` without a value asks for it, so that a password is neither shown nor kept in the shell's history. Passwords and tokens are hidden in all output; `get --show-secrets` shows one.
+- `mods add` is for the Workshop: it only changes the settings, and the server downloads the files. `mods install` copies mods from folders to the server; if one of them cannot be installed, none is.
 - `mods add` finds the Mod ID by itself if the item has only one. For an item that is not public, give the Mod ID.
 - `mods disable` only takes mods out of the load order: local copies and Workshop items stay on the server.
 - `mods enable` turns on mods that are already on the server, and puts them at the end of the load order.

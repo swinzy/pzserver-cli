@@ -69,7 +69,7 @@ class CliTest(FolderTest):
 
     def test_mods(self):
         source = make_mod(self.folder / "Mine", "MyMod", "Gone")
-        out = self.run_cli("mods", "add", str(source))
+        out = self.run_cli("mods", "install", str(source))
         self.assertIn("+ MyMod", out)
         self.assertIn("MyMod requires Gone", out)
         self.assertIn("local        MyMod", self.run_cli("mods", "list"))
@@ -82,6 +82,16 @@ class CliTest(FolderTest):
         self.assertIn("Deleted", self.run_cli("mods", "remove", "MyMod"))
         self.assertFalse((self.data / "mods/Mine").exists())
         self.assertTrue(source.exists())
+
+    def test_add_and_install(self):
+        one, two = make_mod(self.folder / "x/One", "One"), make_mod(self.folder / "x/Two", "Two")
+        self.assertIn("mods install FOLDER", self.run_cli("mods", "add", str(one)))
+        self.assertIn("mods add 3863207125", self.run_cli("mods", "install", "3863207125"))
+        self.assertIn("No mods in", self.run_cli("mods", "install", str(one), str(self.data)))
+        self.assertIn("same ID", self.run_cli("mods", "install", str(one), str(one)))
+        self.assertFalse((self.data / "mods").exists())
+        self.assertIn("+ One\n+ Two\n", self.run_cli("mods", "install", str(one), str(two)))
+        self.assertIn("+ N\n+ 444\n", self.run_cli("mods", "add", "444", "N"))
 
     def test_profiles(self):
         for more, message in (("oops = 1", "unknown key"), ('port = "1"', "wrong type"), ('run = "docker"', "run has"),

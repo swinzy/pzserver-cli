@@ -186,6 +186,10 @@ def warn_requirements(server, enabled, extra=()):
         warn(f"{name} requires {needed}, which is not enabled.")
 
 
+def is_number(text):
+    return text.isascii() and text.isdecimal()
+
+
 def do_change_mods(server, args):
     files = server.server
     old = files.mod_list()
@@ -198,12 +202,15 @@ def do_change_mods(server, args):
         new = files.plan_disable(old, args.names)
     elif args.command == "remove":
         new, deleted = files.plan_remove(old, args.names)
-    elif args.names[0].isascii() and args.names[0].isdecimal():
-        new = files.plan_workshop(old, args.names[0], args.names[1:])
+    elif args.command == "install":
+        for name in args.names:
+            if is_number(name) and not os.path.isdir(name):
+                raise Problem(f"There is no folder {name}. For a Workshop item, use: pz-server mods add {name}")
+        new, copies = files.plan_local(old, *(os.path.expanduser(name) for name in args.names))
     else:
-        if len(args.names) > 1:
-            raise Problem("Add one folder at a time, or a Workshop ID with its Mod IDs.")
-        new, copies = files.plan_local(old, os.path.expanduser(args.names[0]))
+        if not is_number(args.item):
+            raise Problem(f"Not a Workshop ID: {args.item}. For a mod in a folder, use: pz-server mods install FOLDER")
+        new = files.plan_workshop(old, args.item, args.names)
     if new == old and not copies and not deleted:
         say("Nothing to change.")
         return
@@ -321,8 +328,12 @@ def parser():
 
     mods = groups.add_parser("mods", help="mods").add_subparsers(dest="command", required=True, metavar="COMMAND")
     add(mods, "list", do_list_mods, "show the mods")
-    add(mods, "add", do_change_mods, "add a mod", restart=True).add_argument(
-        "names", nargs="+", metavar="WORKSHOP_ID [MOD_ID ...] | FOLDER")
+    add_item = add(mods, "add", do_change_mods, "add a mod from the Workshop; the server downloads it", restart=True)
+    add_item.add_argument("item", metavar="WORKSHOP_ID")
+    add_item.add_argument("names", nargs="*", metavar="MOD_ID",
+                          help="needed if the item holds several mods or is not public")
+    add(mods, "install", do_change_mods, "copy mods from folders to the server and enable them", restart=True
+        ).add_argument("names", nargs="+", metavar="FOLDER")
     for name, text in (("enable", "enable mods that are already on the server"),
                        ("disable", "disable mods, but keep them on the server"),
                        ("remove", "disable mods and delete local ones from the server")):
