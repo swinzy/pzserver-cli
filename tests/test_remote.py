@@ -1,0 +1,139 @@
+import os
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+
+from helpers import FolderTest, make_mod, write
+from pzserver import __version__
+
+ROOT = Path(__file__).resolve().parents[1]
+# Like sshd: a login on the other machine, where only its own home folder is known.
+SSH = '''#!/bin/sh
+[ "$1" = -t ] && shift
+[ "$1" = -- ] && shift
+host=$1; shift
+[ "$host" = down ] && exit 255
+export HOME="$REMOTE_HOME"; unset XDG_CONFIG_HOME
+if [ "$host" = reader ]; then
+    SSH_ORIGINAL_COMMAND="$*" exec "$HOME/.local/bin/pz-server" serve --read-only
+fi
+exec sh -c "$*"
+'''
+
+
+class RemoteTest(FolderTest):
+    @classmethod
+    def setUpClass(cls):
+        subprocess.run([sys.executable, ROOT / "build.py"], check=True, stdout=subprocess.DEVNULL)
+
+    def setUp(self):
+        super().setUp()
+        self.home, self.there = self.folder / "home", self.folder / "there"
+        write(self.folder / "bin/ssh", SSH).chmod(0o755)
+        for name, host in (("main", "main"), ("reader", "reader"), ("down", "down")):
+            write(self.home / f".config/pz-server/{name}.toml", f'host = "ssh:{host}"\nserver = "zomboid"\n')
+        write(self.there / ".config/pz-server/zomboid.toml", f'program = "{self.program}"\ndata = "{self.data}"\n')
+        write(self.data / "Logs/big.txt", "".join(f"line {i}\n" for i in range(50)))
+        self.environment(HOME=str(self.home), REMOTE_HOME=str(self.there), PZ_ADMIN_PASSWORD="s3cret",
+                         PATH=f"{self.folder / 'bin'}:{os.environ['PATH']}")
+        os.environ.pop("XDG_CONFIG_HOME", None)
+        self.addCleanup(lambda: subprocess.run(["pkill", "-KILL", "-f", f"cachedir={self.data}"]))
+
+    def tool(self, server, *args, code=0, cwd=None):
+        done = subprocess.run([sys.executable, ROOT / "dist/pz-server", *(["-s", server] if server else []), *args],
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True, cwd=cwd or self.folder)
+        self.assertEqual(done.returncode, code, done.stdout + done.stderr)
+        return done.stdout + done.stderr
+
+    def install(self):
+        return self.tool(None, "hosts", "install", "main", "--yes")
+
+    def test_install(self):
+        self.assertIn("hosts install main", self.tool("main", "status", code=1))
+        self.assertIn("connection to down failed", self.tool("down", "status", code=1))
+        self.assertIn("Use --yes", self.tool(None, "hosts", "install", "main", code=1))
+        self.assertIn("has no pz-server", self.install())
+        self.assertIn(f"has pz-server {__version__}", self.install())
+        self.assertIn("zomboid: stopped", self.tool("main", "status"))
+
+    def test_use(self):
+        self.install()
+        self.assertIn('MaxPlayers: 32 -> 8', self.tool("main", "config", "set", "MaxPlayers", "8"))
+        self.tool("main", "config", "set", "Description", "a 'b' $HOME; \"c\" `id`")
+        self.assertEqual(self.tool("main", "config", "get", "Description"), "a 'b' $HOME; \"c\" `id`\n")
+        self.assertIn("There is no Nope", self.tool("main", "config", "get", "Nope", code=1))
+        self.assertIn("Players can join", self.tool("main", "start"))
+        make_mod(self.folder / "My Mod", "Mine")
+        make_mod(self.folder / "p/Contents/mods/Two", "Two")
+        write(self.folder / "p/.git/x", "")
+        out = self.tool("main", "mods", "install", "My Mod", "p", "-r")
+        self.assertIn("+ Mine\n+ Two\n", out)
+        self.assertTrue(out.endswith("Players can join.\n"))
+        self.assertEqual({p.name for p in (self.data / "mods").iterdir()}, {"My Mod", "Two"})
+        self.assertIn("mods add 123", self.tool("main", "mods", "install", "123", code=1))
+        self.tool("main", "stop")
+
+    def test_files(self):
+        self.install()
+        out = self.folder / "out"
+        out.mkdir()
+        self.tool("main", "files", "get", "data/Server/servertest.ini", cwd=out)
+        copy = out / "servertest.ini"
+        self.assertEqual((copy.read_text().count("<hidden>"), copy.stat().st_mode & 0o777), (1, 0o600))
+        self.assertIn("already exists", self.tool("main", "files", "get", "data/Server/servertest.ini", cwd=out, code=1))
+        self.tool("main", "files", "get", "data/nope", cwd=out, code=1)
+        self.assertEqual([p.name for p in out.iterdir()], ["servertest.ini"])
+        self.assertEqual(self.tool("main", "files", "show", "--tail", "1", "data/Logs/big.txt"), "line 49\n")
+
+    def test_read_only(self):
+        self.install()
+        before = {p: p.read_bytes() for p in self.data.rglob("*") if p.is_file()}
+        self.assertIn("zomboid: stopped", self.tool("reader", "status"))
+        self.assertIn("Password = <hidden>", self.tool("reader", "config", "list"))
+        self.assertIn("A", self.tool("reader", "mods", "list"))
+        self.assertIn("Logs/", self.tool("reader", "files", "list", "data"))
+        self.assertIn("line 0\n", self.tool("reader", "files", "get", "data/Logs/big.txt", "-"))
+        mod = make_mod(self.folder / "M", "M")
+        for args in (("start",), ("stop",), ("restart",), ("send", "quit"), ("config", "set", "PVP", "true"),
+                     ("config", "get", "Password", "--show-secrets"), ("mods", "remove", "A"),
+                     ("mods", "add", "1", "B"), ("mods", "install", str(mod)), ("mods", "order", "A"),
+                     ("files", "show", "data/Server/servertest.ini", "--show-secrets"),
+                     ("files", "get", "data/Server/servertest.ini", "-", "--show-secrets")):
+            with self.subTest(args=args):
+                self.assertIn("may only read", self.tool("reader", *args, code=1))
+        # What someone could send without pz-server.
+        for line in ("", "sh", "pz-server serve --read-only", "pz-server hosts install main --yes", "x; id", "x 'a",
+                     f"x -s zomboid files get data/Logs/big.txt {self.folder}/stolen"):
+            with self.subTest(line=line):
+                done = subprocess.run(["ssh", "--", "reader", line], capture_output=True, text=True)
+                self.assertNotIn("uid=", done.stdout)
+                self.assertFalse((self.folder / "stolen").exists())
+                if "files get" not in line:
+                    self.assertNotEqual(done.returncode, 0)
+        self.assertEqual(before, {p: p.read_bytes() for p in self.data.rglob("*") if p.is_file()})
+
+    def test_follow_ends_with_the_connection(self):
+        write(self.data / "pz-server/server.log", "one\n")
+        environment = {**os.environ, "HOME": str(self.there)}
+        child = subprocess.Popen([sys.executable, ROOT / "dist/pz-server", "log", "-f"], env=environment,
+                                 stdout=subprocess.PIPE)
+        self.addCleanup(child.kill)
+        self.assertEqual(child.stdout.readline(), b"one\n")
+        with open(self.data / "pz-server/server.log", "a") as log:
+            log.write("two\n")
+        self.assertEqual(child.stdout.readline(), b"two\n")
+        child.stdout.close()
+        self.assertEqual(child.wait(5), 0)
+
+    def test_read_only_one_server(self):
+        self.install()
+        environment = {**os.environ, "HOME": str(self.there), "SSH_ORIGINAL_COMMAND": "x -s zomboid status"}
+        for server, code in (("zomboid", 0), ("other", 1)):
+            done = subprocess.run([self.there / ".local/bin/pz-server", "-s", server, "serve", "--read-only"],
+                                  env=environment, capture_output=True)
+            self.assertEqual(done.returncode, code)
+
+
+if __name__ == "__main__":
+    unittest.main()

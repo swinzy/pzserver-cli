@@ -3,17 +3,21 @@ import os
 import tomllib
 from pathlib import Path
 
+from .container import Container
 from .errors import Problem
 from .process import Process
 from .rcon import send_command
+from .remote import Remote
 from .server import Server
 from .systemd import SystemdUnit
 
 KEYS = {"program": str, "data": str, "name": str, "workshop": str, "run": str, "console": str,
         "port": int, "udp_port": int, "steam": bool, "memory": str, "state": str,
-        "unit": str, "system_unit": bool, "rcon_host": str}
-DIRECT_KEYS = {"port", "udp_port", "steam", "memory", "state"}
-SYSTEMD_KEYS = {"unit", "system_unit"}
+        "unit": str, "system_unit": bool, "container": str, "engine": str, "rcon_host": str}
+REMOTE_KEYS = {"host": str, "server": str, "command": str}
+RUN_KEYS = {"direct": {"port", "udp_port", "steam", "memory", "state"},
+            "systemd": {"unit", "system_unit"},
+            "container": {"container", "engine"}}
 
 
 def config_folder():
@@ -24,7 +28,16 @@ def names():
     return sorted(path.stem for path in config_folder().glob("*.toml"))
 
 
+def check_keys(values, allowed):
+    for key, value in values.items():
+        if key not in allowed:
+            raise Problem(f"unknown key {key}")
+        if type(value) is not allowed[key]:
+            raise Problem(f"{key} has the wrong type")
+
+
 def load(name=None):
+    """A Profile, or a Remote for a server on another machine."""
     known = names()
     if name is None:
         if len(known) != 1:
@@ -39,6 +52,9 @@ def load(name=None):
     except (OSError, ValueError) as error:
         raise Problem(f"Cannot read {path}: {error}") from None
     try:
+        if "host" in values:
+            check_keys(values, REMOTE_KEYS)
+            return Remote(name, **values)
         return Profile(name, values)
     except Problem as problem:
         raise Problem(f"{path}: {problem}") from None
@@ -46,11 +62,7 @@ def load(name=None):
 
 class Profile:
     def __init__(self, title, values):
-        for key, value in values.items():
-            if key not in KEYS:
-                raise Problem(f"unknown key {key}")
-            if type(value) is not KEYS[key]:
-                raise Problem(f"{key} has the wrong type")
+        check_keys(values, KEYS)
         for key in ("program", "data"):
             if not values.get(key):
                 raise Problem(f"{key} is missing")
@@ -61,15 +73,19 @@ class Profile:
                 raise Problem(f"{key} has to be an absolute path")
         self.title = title
         self.run = values.get("run", "direct")
-        if self.run not in ("direct", "systemd"):
-            raise Problem("run has to be direct or systemd")
-        wrong = set(values) & (SYSTEMD_KEYS if self.run == "direct" else DIRECT_KEYS)
+        if self.run not in RUN_KEYS:
+            raise Problem(f"run has to be one of: {', '.join(RUN_KEYS)}")
+        wrong = {key for run, keys in RUN_KEYS.items() if run != self.run for key in keys} & set(values)
         if wrong:
             raise Problem(f"not used with run = \"{self.run}\": {', '.join(sorted(wrong))}")
         name = values.get("name", "servertest")
         if self.run == "direct":
             control = Process(folder["program"], folder["data"], name, folder.get("state"), values.get("port"),
                               values.get("udp_port"), values.get("steam", True), values.get("memory"))
+        elif self.run == "container":
+            if not values.get("container"):
+                raise Problem("container is missing")
+            control = Container(values["container"], values.get("engine"), lambda: self.send("save"))
         else:
             if not values.get("unit"):
                 raise Problem("unit is missing")

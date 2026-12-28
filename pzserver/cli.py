@@ -2,23 +2,67 @@
 import argparse
 import getpass
 import os
+import select
+import shlex
+import signal
 import sys
+import tempfile
 import time
 from collections import deque
+from datetime import datetime
+from pathlib import Path
 
 from . import __version__, profile
+from . import files as filelib
 from .errors import Problem, StartTimeout
+from .mods import find_mods
+from .remote import Remote, unpack_mods
 from .secret import HIDDEN, is_secret, redact
+from .textfile import check_writable
 
 FOLLOW_SECONDS = 0.5
 
 
-def say(text):
-    print(text, flush=True)
+def say(text, stream=None):
+    print(text, file=stream or sys.stdout, flush=True)
 
 
 def warn(text):
-    print(f"Warning: {text}", file=sys.stderr, flush=True)
+    say(f"Warning: {text}", sys.stderr)
+
+
+class Unattended:
+    """Finishes the work even if the terminal or the SSH connection goes away in the middle of it."""
+
+    def __enter__(self):
+        self._old = signal.signal(signal.SIGHUP, signal.SIG_IGN) if hasattr(signal, "SIGHUP") else None
+        self._streams = sys.stdout, sys.stderr
+        sys.stdout, sys.stderr = (_Quiet(stream) for stream in self._streams)
+
+    def __exit__(self, *error):
+        sys.stdout, sys.stderr = self._streams
+        if self._old is not None:
+            signal.signal(signal.SIGHUP, self._old)
+
+
+class _Quiet:
+    def __init__(self, stream):
+        self._stream = stream
+
+    def __getattr__(self, name):
+        return getattr(self._stream, name)
+
+    def write(self, text):
+        try:
+            return self._stream.write(text)
+        except OSError:
+            return len(text)
+
+    def flush(self):
+        try:
+            self._stream.flush()
+        except OSError:
+            pass
 
 
 # Start and stop
@@ -28,7 +72,7 @@ def do_start(server, args):
     if control.is_running():
         raise Problem("The server is already running.")
     say(f"Starting {server.title} ...")
-    if server.run == "systemd":
+    if server.run != "direct":
         control.start()
         say("Started. It can take minutes until players can join.")
         return
@@ -61,18 +105,19 @@ def do_stop(server, args):
     force = getattr(args, "force", False)
     if server.run == "systemd":
         if force:
-            raise Problem("--force works only with run = \"direct\".")
+            raise Problem("--force does not work with run = \"systemd\".")
         server.control.stop()
     else:
         ended = server.control.stop(force=force)
-        if ended and ended != "quit":
+        if ended in ("SIGTERM", "SIGKILL"):
             warn(f"it was ended with {ended}; the last changes may not be saved.")
     say("Stopped.")
 
 
 def do_restart(server, args):
-    do_stop(server, args)
-    do_start(server, args)
+    with Unattended():
+        do_stop(server, args)
+        do_start(server, args)
 
 
 def do_status(server, args):
@@ -88,13 +133,16 @@ def change(server, args, edit):
     running = server.control.is_running()
     if running and not args.restart:
         raise Problem("The server is running. Stop it first, or use -r to restart it.")
-    if running:
-        do_stop(server, args)
-    try:
-        edit()
-    finally:
-        if args.restart:
-            do_start(server, args)
+    for path in (server.server.ini_path, server.server.sandbox_path):
+        check_writable(path)
+    with Unattended():
+        if running:
+            do_stop(server, args)
+        try:
+            edit()
+        finally:
+            if args.restart:
+                do_start(server, args)
 
 
 # Settings
@@ -190,6 +238,23 @@ def is_number(text):
     return text.isascii() and text.isdecimal()
 
 
+def do_install_mods(server, args):
+    if not args.packed:
+        for name in args.names:
+            check_folder(name)
+        args.names = [os.path.expanduser(name) for name in args.names]
+        do_change_mods(server, args)
+        return
+    with tempfile.TemporaryDirectory(prefix="pz-server-") as temp:
+        args.names = unpack_mods(temp)
+        do_change_mods(server, args)
+
+
+def check_folder(name):
+    if is_number(name) and not os.path.isdir(name):
+        raise Problem(f"There is no folder {name}. For a Workshop item, use: pz-server mods add {name}")
+
+
 def do_change_mods(server, args):
     files = server.server
     old = files.mod_list()
@@ -203,10 +268,7 @@ def do_change_mods(server, args):
     elif args.command == "remove":
         new, deleted = files.plan_remove(old, args.names)
     elif args.command == "install":
-        for name in args.names:
-            if is_number(name) and not os.path.isdir(name):
-                raise Problem(f"There is no folder {name}. For a Workshop item, use: pz-server mods add {name}")
-        new, copies = files.plan_local(old, *(os.path.expanduser(name) for name in args.names))
+        new, copies = files.plan_local(old, *args.names)
     else:
         if not is_number(args.item):
             raise Problem(f"Not a Workshop ID: {args.item}. For a mod in a folder, use: pz-server mods install FOLDER")
@@ -252,6 +314,13 @@ def do_send(server, args):
         say(redact(reply))
 
 
+def nobody_reads():
+    """Whether the other end of the output is gone, for example an SSH connection."""
+    poll = select.poll()
+    poll.register(sys.stdout, 0)
+    return any(event & (select.POLLERR | select.POLLHUP) for _, event in poll.poll(0))
+
+
 def do_log(server, args):
     path = server.log_path
     try:
@@ -272,6 +341,8 @@ def do_log(server, args):
                 rest = ""
                 continue
             time.sleep(FOLLOW_SECONDS)
+            if nobody_reads():
+                return
             try:
                 status = os.stat(path)
             except FileNotFoundError:
@@ -283,6 +354,130 @@ def do_log(server, args):
                 rest = ""
 
 
+# Files
+
+def do_list_files(server, args):
+    for path, kind, size, changed in filelib.ServerFiles(server.server).list(args.path, args.recursive):
+        mark = {"folder": "/", "link": "@"}.get(kind, "")
+        print(f"{size:>12}  {datetime.fromtimestamp(changed):%Y-%m-%d %H:%M}  {path}{mark}")
+
+
+def do_show_file(server, args):
+    file, is_text = filelib.ServerFiles(server.server).open(args.path)
+    with file:
+        if not is_text:
+            raise Problem(f"{args.path} is not a text file. Use: pz-server files get {args.path}")
+        lines = file if args.show_secrets else filelib.clean_lines(file)
+        if args.tail is not None:
+            lines = deque(lines, maxlen=args.tail)
+        for number, line in enumerate(lines):
+            if args.head is not None and number >= args.head:
+                break
+            sys.stdout.write(line.decode("utf-8", errors="replace"))
+
+
+def file_target(args):
+    target = Path(args.target or ".").expanduser()
+    return target / Path(args.path).name if target.is_dir() else target
+
+
+def do_get_file(server, args):
+    file, is_text = filelib.ServerFiles(server.server).open(args.path)
+    with file:
+        if args.target == "-":
+            filelib.copy(file, is_text, sys.stdout.buffer, args.show_secrets)
+            sys.stdout.buffer.flush()
+            return
+        target = file_target(args)
+        filelib.save_as(target, lambda out: filelib.copy(file, is_text, out, args.show_secrets))
+        say(str(target))
+
+
+# Other machines
+
+def without_server(argv):
+    """The arguments from the command on, without the choice of the server before it."""
+    argv = list(argv)
+    while argv and argv[0].startswith("-"):
+        option = argv.pop(0)
+        if option in ("-s", "--server"):
+            argv.pop(0)
+    return argv
+
+
+def run_remote(remote, args, argv):
+    """Returns the exit code."""
+    argv = without_server(argv)
+    if args.action is do_install_mods:
+        for name in args.names:
+            check_folder(name)
+        mods = []
+        for name in args.names:
+            found = find_mods(os.path.expanduser(name))
+            if not found:
+                raise Problem(f"No mods in {name}.")
+            mods += found
+        return remote.send_mods(mods, ["mods", "install", "--packed", *(["-r"] if args.restart else [])])
+    if args.action is do_get_file and args.target != "-":
+        def write(out):
+            nonlocal code
+            secrets = ["--show-secrets"] if args.show_secrets else []
+            code = remote.run(["files", "get", *secrets, "--", args.path, "-"], stdout=out)
+            if code:
+                raise Problem("The file was not copied.")
+        code, target = 0, file_target(args)
+        filelib.save_as(target, write)
+        say(str(target))
+        return code
+    # These may ask for a password.
+    asks = args.action in (do_start, do_restart) or getattr(args, "restart", False) or \
+        (args.action is do_set and args.value is None)
+    code = remote.run(argv, terminal=asks and sys.stdin.isatty() and sys.stdout.isatty())
+    if code == 2:
+        warn(f"the other machine did not understand this. Its pz-server may be older: "
+             f"pz-server hosts install {remote.title}")
+    return code
+
+
+def do_install_host(args):
+    remote = profile.load(args.name)
+    if not isinstance(remote, Remote):
+        raise Problem(f"{args.name} is on this machine.")
+    python, version = remote.look()
+    if tuple(map(int, python.split("."))) < (3, 11):
+        raise Problem(f"{remote.address} has Python {python}; pz-server needs 3.11 or later.")
+    say(f"{remote.address} has {'pz-server ' + version if version else 'no pz-server'}.")
+    if not args.yes:
+        if not sys.stdin.isatty():
+            raise Problem("Use --yes to copy without being asked.")
+        if input(f"Copy pz-server {__version__} to {remote.address}:{remote.command}? [y/N] ").lower() not in ("y", "yes"):
+            say("Nothing was copied.")
+            return
+    remote.install()
+    say("Copied. Describe the server there in ~/.config/pz-server/<name>.toml")
+
+
+def serve(args):
+    """Runs the one command that came over SSH, if it only reads. The key's entry in authorized_keys starts this."""
+    try:
+        argv = shlex.split(os.environ.get("SSH_ORIGINAL_COMMAND", ""))[1:]  # the first word is the path of pz-server
+    except ValueError:
+        raise Problem("Cannot understand the command.") from None
+    if not argv:
+        raise Problem("This key only runs pz-server commands that read.")
+    wanted = parser().parse_args(argv)
+    if not getattr(wanted, "read_only", False) or getattr(wanted, "show_secrets", False):
+        raise Problem("This key may only read, and without secrets.")
+    if args.server and wanted.server not in (None, args.server):
+        raise Problem(f"This key may only read {args.server}.")
+    server = profile.load(args.server or wanted.server)
+    if isinstance(server, Remote):
+        raise Problem(f"{server.title} is on another machine.")
+    if wanted.action is do_get_file:
+        wanted.target = "-"  # never write here
+    wanted.action(server, wanted)
+
+
 def positive(text):
     number = int(text)
     if number < 0:
@@ -291,35 +486,36 @@ def positive(text):
 
 
 def parser():
-    top = argparse.ArgumentParser(prog="pz-server", description="Manage Project Zomboid servers.")
+    top = argparse.ArgumentParser(prog="pz-server", description="Manage Project Zomboid servers.",
+                                  allow_abbrev=False)
     top.add_argument("--version", action="version", version=f"pz-server {__version__}")
     top.add_argument("-s", "--server", metavar="NAME", help="which server; not needed if there is only one")
     groups = top.add_subparsers(dest="group", required=True, metavar="COMMAND")
 
-    def add(where, name, action, text, restart=False):
+    def add(where, name, action, text, restart=False, read_only=False):
         command = where.add_parser(name, help=text, description=text[0].upper() + text[1:] + ".")
-        command.set_defaults(action=action)
+        command.set_defaults(action=action, read_only=read_only)
         if restart:
             command.add_argument("-r", "--restart", action="store_true",
                                  help="stop the server if needed, and start it afterwards")
         return command
 
-    add(groups, "status", do_status, "show whether the server runs")
+    add(groups, "status", do_status, "show whether the server runs", read_only=True)
     add(groups, "start", do_start, "start the server")
     for name, action, text in (("stop", do_stop, "save and stop the server"),
                                ("restart", do_restart, "stop and start the server")):
         add(groups, name, action, text).add_argument(
             "--force", action="store_true", help="end it if it does not stop by itself; unsaved changes are lost")
     add(groups, "send", do_send, "send a console command").add_argument("text", nargs="+")
-    log = add(groups, "log", do_log, "show the server's log")
+    log = add(groups, "log", do_log, "show the server's log", read_only=True)
     log.add_argument("-n", "--lines", type=positive, default=50, help="how many lines (default: 50)")
     log.add_argument("-f", "--follow", action="store_true", help="keep showing new lines")
 
     for group, text in (("config", "settings in the ini file"), ("sandbox", "sandbox options")):
         commands = groups.add_parser(group, help=text).add_subparsers(dest="command", required=True, metavar="COMMAND")
-        add(commands, "list", do_list_settings, "show the settings").add_argument(
+        add(commands, "list", do_list_settings, "show the settings", read_only=True).add_argument(
             "word", nargs="?", help="only settings with this word, with their descriptions")
-        get = add(commands, "get", do_get, "show one setting")
+        get = add(commands, "get", do_get, "show one setting", read_only=True)
         get.add_argument("name")
         get.add_argument("--show-secrets", action="store_true", help="show a password or token")
         change_one = add(commands, "set", do_set, "change one setting", restart=True)
@@ -327,13 +523,14 @@ def parser():
         change_one.add_argument("value", nargs="?", help="asked for if left out, which keeps passwords off the screen")
 
     mods = groups.add_parser("mods", help="mods").add_subparsers(dest="command", required=True, metavar="COMMAND")
-    add(mods, "list", do_list_mods, "show the mods")
+    add(mods, "list", do_list_mods, "show the mods", read_only=True)
     add_item = add(mods, "add", do_change_mods, "add a mod from the Workshop; the server downloads it", restart=True)
     add_item.add_argument("item", metavar="WORKSHOP_ID")
     add_item.add_argument("names", nargs="*", metavar="MOD_ID",
                           help="needed if the item holds several mods or is not public")
-    add(mods, "install", do_change_mods, "copy mods from folders to the server and enable them", restart=True
-        ).add_argument("names", nargs="+", metavar="FOLDER")
+    install = add(mods, "install", do_install_mods, "copy mods from folders to the server and enable them", restart=True)
+    install.add_argument("names", nargs="*", metavar="FOLDER")
+    install.add_argument("--packed", action="store_true", help=argparse.SUPPRESS)  # they come in over SSH
     for name, text in (("enable", "enable mods that are already on the server"),
                        ("disable", "disable mods, but keep them on the server"),
                        ("remove", "disable mods and delete local ones from the server")):
@@ -341,13 +538,48 @@ def parser():
             "names", nargs="+", metavar="ID", help="Workshop ID or Mod ID")
     add(mods, "order", do_change_mods, "load these mods first, in this order", restart=True).add_argument(
         "names", nargs="+", metavar="MOD_ID")
+
+    files = groups.add_parser("files", help="the server's files").add_subparsers(
+        dest="command", required=True, metavar="COMMAND")
+    listing = add(files, "list", do_list_files, "show a folder", read_only=True)
+    listing.add_argument("path", nargs="?", default="", metavar="PATH", help="starts with data/ or program/")
+    listing.add_argument("-R", "--recursive", action="store_true", help="also show what is in its folders")
+    show = add(files, "show", do_show_file, "show a text file", read_only=True)
+    show.add_argument("path", metavar="PATH")
+    part = show.add_mutually_exclusive_group()
+    part.add_argument("--head", type=positive, metavar="LINES", help="only the first lines")
+    part.add_argument("--tail", type=positive, metavar="LINES", help="only the last lines")
+    get_file = add(files, "get", do_get_file, "copy a file from the server to this machine", read_only=True)
+    get_file.add_argument("path", metavar="PATH")
+    get_file.add_argument("target", nargs="?", metavar="TARGET", help="a folder or a new file; - for the output")
+    for command in (show, get_file):
+        command.add_argument("--show-secrets", action="store_true", help="do not hide passwords and tokens")
+
+    hosts = groups.add_parser("hosts", help="other machines").add_subparsers(
+        dest="command", required=True, metavar="COMMAND")
+    host = hosts.add_parser("install", help="copy pz-server to the machine of a server")
+    host.add_argument("name", metavar="SERVER")
+    host.add_argument("-y", "--yes", action="store_true", help="do not ask")
+    only = groups.add_parser("serve", help="run the command of an SSH key that may only read")
+    only.add_argument("--read-only", action="store_true", required=True)
     return top
 
 
 def run(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
     args = parser().parse_args(argv)
     try:
-        args.action(profile.load(args.server), args)
+        if args.group == "hosts":
+            do_install_host(args)
+        elif args.group == "serve":
+            serve(args)
+        else:
+            if args.group == "mods" and args.command == "install" and bool(args.names) == args.packed:
+                raise Problem("Name the folders of the mods.")
+            server = profile.load(args.server)
+            if isinstance(server, Remote):
+                sys.exit(run_remote(server, args, argv))
+            args.action(server, args)
     except Problem as problem:
         sys.exit(f"pz-server: {problem}")
     except KeyboardInterrupt:

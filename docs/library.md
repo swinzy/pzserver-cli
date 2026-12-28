@@ -44,4 +44,4 @@ print(control.read_log())
 - This package never writes to `program`. Several servers can share one.
 - The admin password is typed into the console and never becomes an argument.
 
-`SystemdUnit(unit, user=True)` has `is_running()`, `state()`, `start()` and `stop()`.
+`SystemdUnit(unit, user=True)` and `Container(name, engine=None, save=None)` have `is_running()`, `state()`, `start()` and `stop()`. `save` is called before the container stops; if it raises `Problem`, the container goes on running unless `force=True`.

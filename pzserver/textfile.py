@@ -32,10 +32,23 @@ def _put(data, target, like):
             os.fsync(file.fileno())
         if like.exists():
             shutil.copymode(like, temp)
+            owner = like.stat()
+            if owner.st_uid != os.geteuid():
+                # The server could no longer read its own file if it changed hands.
+                os.chown(temp, owner.st_uid, owner.st_gid)
         os.replace(temp, target)
     except BaseException:
         Path(temp).unlink(missing_ok=True)
         raise
+
+
+def check_writable(path):
+    """Finds out early whether write_text() would fail."""
+    path = path.resolve()
+    if path.exists() and os.geteuid() not in (0, path.stat().st_uid):
+        raise Problem(f"{path} belongs to another user. Run this as the user that runs the server.")
+    if path.parent.exists() and not os.access(path.parent, os.W_OK):
+        raise Problem(f"You may not write to {path.parent}.")
 
 
 def write_text(path, text, backup=True):
