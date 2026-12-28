@@ -2,7 +2,7 @@ import os
 import subprocess
 import sys
 
-from helpers import FolderTest
+from helpers import FolderTest, write
 from pzserver import Problem, Process, StartTimeout
 
 
@@ -64,12 +64,30 @@ class ProcessTest(FolderTest):
             self.assertEqual(self.process.stop(1, force=True), "SIGKILL")
 
     def test_client_is_not_the_server(self):
-        client = self.folder / "client"
-        client.mkdir()
-        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)", f"-cachedir={self.data}"],
-                                 cwd=client)
-        self.addCleanup(lambda: (child.kill(), child.wait()))
-        self.assertIsNone(self.process.pid())
+        self.environment(HOME=str(self.folder / "home"))
+        client, server = self.folder / "client", self.folder / "install"
+        write(client / "start-server.sh", "")
+        write(client / "projectzomboid.jar", "")
+        write(server / "java/projectzomboid.jar", "")
+        process = Process(self.program, self.folder / "home/Zomboid")
+        sleep = ["-c", "import time; time.sleep(30)"]
+        for cwd, args, found in (
+                (client, ["ProjectZomboid64", *sleep], False),
+                (client, ["ProjectZomboid64", *sleep, f"-cachedir={process.data}"], False),
+                (client, ["java", *sleep, "zombie/network/GameServer"], True),
+                (server, ["./ProjectZomboid64", *sleep], True),
+                (server, ["./ProjectZomboid64", *sleep, "-servername", "other"], False)):
+            with self.subTest(cwd=cwd.name, args=args):
+                child = subprocess.Popen(args, executable=sys.executable, cwd=cwd)
+                try:
+                    self.assertEqual(process.pid(), child.pid if found else None)
+                finally:
+                    child.kill()
+                    child.wait()
+
+    def test_another_main_class(self):
+        Process(self.program, self.data, main_class="my.Wrapper").start(20, "x")
+        self.assertTrue(self.process.is_running())
 
     def test_no_game(self):
         with self.assertRaisesRegex(Problem, "No usable game server"):

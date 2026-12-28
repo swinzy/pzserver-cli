@@ -12,6 +12,9 @@ from .errors import Problem, StartTimeout
 
 STARTED = "*** SERVER STARTED ****"
 PASSWORD_PROMPTS = ("Enter new administrator password", "Confirm the password", "Wrong password, confirm the password")
+SERVER_CLASS = "zombie.network.GameServer"
+# Tells a server with another main class from a client.
+MARK = "-Dpzserver=1"
 START_SECONDS = 600
 STOP_SECONDS = 180
 SIGNAL_SECONDS = 30
@@ -59,13 +62,14 @@ class Process:
         # start-server.sh has the same arguments as the server that it starts.
         if os.path.basename(args[0]) in ("sh", "bash", "dash"):
             return False
-        folder = next((a.partition("=")[2] for a in args if a.startswith("-cachedir=")), None)
-        if folder is None and not any("GameServer" in a or "ProjectZomboid64" in a for a in args):
-            return False
         cwd = Path(os.readlink(entry / "cwd"))
-        # The game's client takes -cachedir too, but its folder has no start-server.sh.
-        if not (cwd / "start-server.sh").exists():
+        # The game's client takes the same arguments and also has a start-server.sh. Its native
+        # launcher has the same name too, but only a server install has the game in java/.
+        is_server = MARK in args or any(a.replace("/", ".") == SERVER_CLASS for a in args) or (
+            os.path.basename(args[0]) == "ProjectZomboid64" and (cwd / "java/projectzomboid.jar").exists())
+        if not is_server:
             return False
+        folder = next((a.partition("=")[2] for a in args if a.startswith("-cachedir=")), None)
         name = args[args.index("-servername") + 1] if "-servername" in args[:-1] else "servertest"
         return name == self.name and (cwd / (folder or Path.home() / "Zomboid")).resolve() == self.data
 
@@ -82,7 +86,7 @@ class Process:
         if self.memory:
             java_args = [a for a in java_args if not a.startswith("-Xmx")] + [f"-Xmx{self.memory}"]
         java_args = [a for a in java_args if not a.startswith("-Dzomboid.steam=")]
-        java_args += [f"-Dzomboid.steam={int(self.steam)}", f"-XX:ErrorFile={self.state}/java-crash-%p.log"]
+        java_args += [MARK, f"-Dzomboid.steam={int(self.steam)}", f"-XX:ErrorFile={self.state}/java-crash-%p.log"]
         command = [str(self.program / "jre64/bin/java"), *java_args, *self.java_args,
                    "-cp", ":".join([*map(str, self.classpath), *classpath]), self.main_class or main_class,
                    f"-cachedir={self.data}", "-servername", self.name]
