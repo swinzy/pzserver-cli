@@ -1,0 +1,47 @@
+# The `pzserver` package
+
+The command line is a thin layer over this package. It uses only Python's standard library, never prints, asks or exits, and raises `Problem` with a message for the user.
+
+```python
+from pzserver import Process, Server
+
+control = Process(program, data, "servertest", port=16261, udp_port=16262, steam=False)
+server = Server(program, data, "servertest", control=control)
+
+ini = server.ini(create=True)
+ini.set("PauseEmpty", "false", create=True)
+ini.save()
+server.add_local("/path/to/MyMod")
+
+control.start(timeout=240, admin_password="...")
+control.send("players")
+control.stop(timeout=60, force=True)
+print(control.read_log())
+```
+
+## Settings files
+`IniFile(path, create=False)` and `SandboxFile(path, create=False)`: `get(name)`, `set(name, value, create=False)`, `items()`, `about(name)` (the game's comment), `name in file`, `text()`, `save(backup=True)`.
+
+- `create=True` for the file starts an empty one if there is none; for `set` it adds a name that is not there.
+- `set` refuses values that the game's own comments rule out. ini values are text. Sandbox values are `bool`, `int`, `float` or `str`; text is turned into the type of an existing option.
+- `SandboxFile.choices(name)` gives `{number: meaning}`.
+- `save` replaces the file in one step and keeps its permissions; new files are readable by the owner only.
+
+## `Server(program, data, name="servertest", workshop=None, control=None)`
+- Paths: `ini_path`, `sandbox_path`, `saves_path`, `db_path`, `logs_path`, `console_log_path`, `mods_path`.
+- `ini()` and `sandbox()` give the files. With a `control`, saving raises `Problem` while the server runs.
+- `mods()`, `set_mods(ids)` (load order), `add_workshop(item, ids=())`, `add_local(folder)`, `copy_local(mod)`, `enable(*names)` (mods already on the server), `disable(*names)` (keeps files and Workshop items), `remove(*names)` (also deletes local copies), `delete_local(mod_id)`, `missing_requirements()`.
+- `plan_workshop`, `plan_local`, `plan_enable`, `plan_disable`, `plan_remove` and `plan_order` work out a new `ModList` without changing anything; `save_mod_list(new, expected=old)` writes it.
+
+## `read_mod(folder, game_version=None)` and `find_mods(folder, game_version=None)`
+`Mod` has `id`, `name`, `folder`, `info_path`, `requires` and `build41_only`. As the game does, only the newest version folder and then `common/` are read. A mod with nothing but a `mod.info` in its own folder has `build41_only` set.
+
+## `Process(program, data, name="servertest", state=None, port=None, udp_port=None, steam=True, memory=None, java_args=(), classpath=(), main_class=None)`
+- `spawn(admin_password=None)` returns at once; `wait_started(timeout)` follows. `start(timeout, admin_password)` does both.
+- `StartTimeout` means that the server is still starting. It is not stopped.
+- `stop(timeout, force=False)` returns `"quit"`, `"SIGTERM"`, `"SIGKILL"`, or `None` if it did not run. `kill()` ends it like a crash.
+- `pid()`, `is_running()`, `send(line)`, `read_log()`, `log_path`, `previous_log_path`.
+- This package never writes to `program`. Several servers can share one.
+- The admin password is typed into the console and never becomes an argument.
+
+`SystemdUnit(unit, user=True)` has `is_running()`, `state()`, `start()` and `stop()`.
