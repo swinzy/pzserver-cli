@@ -48,6 +48,7 @@ class Process:
         self.console_path = self.state / "console"
         self.port, self.udp_port, self.steam, self.memory = port, udp_port, steam, memory
         self.java_args, self.classpath, self.main_class = tuple(java_args), tuple(classpath), main_class
+        self.pass_fds = ()  # open files that the server inherits, such as one with a lock
         self._child = None
         self._password = None
 
@@ -131,7 +132,8 @@ class Process:
                     with open(os.open(self.log_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as log:
                         self._child = _Child(
                             command, cwd=self.game, stdin=console, stdout=log, stderr=log,
-                            env={**os.environ, "LD_LIBRARY_PATH": libraries}, start_new_session=True)
+                            env={**os.environ, "LD_LIBRARY_PATH": libraries}, start_new_session=True,
+                            pass_fds=self.pass_fds)
                 finally:
                     os.close(console)
         except OSError as error:

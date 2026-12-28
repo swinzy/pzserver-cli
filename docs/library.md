@@ -42,6 +42,7 @@ print(control.read_log())
 - `stop(timeout, force=False)` returns `"quit"`, `"SIGTERM"`, `"SIGKILL"`, or `None` if it did not run. `kill()` ends it like a crash.
 - `pid()`, `is_running()`, `send(line)`, `read_log()`, `log_path`, `previous_log_path`.
 - This package never writes to `program`, but the game downloads Workshop items into it. Servers that share one and use the Workshop need `own_workshop=True`: they disturb each other's downloads otherwise.
+- `pass_fds`: set it before the start to let the server inherit open file descriptors. A lock (`flock`) on such a file is held until the server ends, even after the caller has exited.
 - The admin password is typed into the console and never becomes an argument.
 
 `SystemdUnit(unit, user=True)` and `Container(name, engine=None, save=None)` have `is_running()`, `state()`, `start()` and `stop()`. They return at once from `start()`; to wait until players can join, make a `StartWatch(control, server.console_log_path)` before `start()` and call its `wait(timeout)` after it. `save` is called before the container stops; if it raises `Problem`, the container goes on running unless `force=True`.

@@ -1,3 +1,4 @@
+import fcntl
 import os
 import subprocess
 import sys
@@ -35,6 +36,31 @@ class ProcessTest(FolderTest):
         self.process.start(20)
         self.assertNotIn("players", self.process.read_log())
         self.assertIn("players", self.process.previous_log_path.read_text())
+
+    def test_inherited_lock(self):
+        path = write(self.folder / "slot", "")
+
+        def is_locked():
+            with path.open() as other:
+                try:
+                    fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    return True
+                return False
+
+        for stop in (self.process.stop, self.process.kill):
+            with path.open() as slot:
+                fcntl.flock(slot, fcntl.LOCK_EX)
+                self.process.pass_fds = (slot.fileno(),)
+                self.process.start(20, admin_password="s3cret")
+            self.assertTrue(is_locked())
+            stop()
+            self.assertFalse(is_locked())
+        self.process.pass_fds = ()
+        with path.open() as slot:
+            fcntl.flock(slot, fcntl.LOCK_EX)
+            self.process.start(20)
+        self.assertFalse(is_locked())
 
     def test_password_is_needed(self):
         with self.assertRaisesRegex(Problem, "admin password"):
