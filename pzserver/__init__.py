@@ -2,6 +2,7 @@
 
 The package never prints, asks or exits: it raises Problem with a message for the user.
 """
+from .backup import Backup, Backups
 from .container import Container
 from .errors import Problem, StartTimeout
 from .ini import IniFile
@@ -15,5 +16,5 @@ from .systemd import SystemdUnit
 
 __version__ = "0.1.0"
 
-__all__ = ["Container", "IniFile", "Mod", "ModList", "Problem", "Process", "SandboxFile", "Server",
+__all__ = ["Backup", "Backups", "Container", "IniFile", "Mod", "ModList", "Problem", "Process", "SandboxFile", "Server",
            "StartTimeout", "StartWatch", "SystemdUnit", "find_mods", "is_secret", "read_mod", "redact"]

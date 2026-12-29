@@ -46,3 +46,10 @@ print(control.read_log())
 - The admin password is typed into the console and never becomes an argument.
 
 `SystemdUnit(unit, user=True)` and `Container(name, engine=None, save=None)` have `is_running()`, `state()`, `start()` and `stop()`. They return at once from `start()`; to wait until players can join, make a `StartWatch(control, server.console_log_path)` before `start()` and call its `wait(timeout)` after it. `save` is called before the container stops; if it raises `Problem`, the container goes on running unless `force=True`.
+
+## `Backups(server, folder)`
+`folder` is for this server alone, and outside its data and program folders.
+
+- `create(live=False)` needs a stopped server. With `live=True` the server may run, but the caller first has to let it save and wait for `Saving took` in its log: it says `World saved` before it begins.
+- `list()` gives `Backup(name, path, size, live)`, oldest first. `get(name)`, `delete(*names)`.
+- `with backups.opened(name) as restore:` unpacks and checks a backup, also while the server runs. `restore()` then needs a stopped server, first makes a backup of the present state, and returns that.

@@ -18,10 +18,10 @@ from .server import Server
 from .textfile import read_text, write_text
 
 MARK = ".created-by-pz-server"
-FOLDER_KEYS = ("program", "data", "workshop", "state")
+FOLDER_KEYS = ("program", "data", "workshop", "state", "backups")
 CREATE_KEYS = ("program", "data", "port", "udp_port", "memory", "steam")
 # What can change without losing sight of a running server.
-FREE_KEYS = {"port", "udp_port", "steam", "memory", "console", "rcon_host", "workshop"}
+FREE_KEYS = {"port", "udp_port", "steam", "memory", "console", "rcon_host", "workshop", "backups"}
 FIRST_PORT, FIRST_RCON_PORT = 16261, 27015
 # A server tells its own players from those of other servers by these.
 IDENTITY = ("ResetID", "ServerPlayerID")
@@ -301,7 +301,7 @@ def plan_delete(name, force=False):
         if path.resolve().is_relative_to(data):
             raise Problem(f"{refuse}{what} is in it.")
     for other in _local_profiles(but=name):
-        paths = [other.server.program] + ([other.control.state] if other.run == "direct" else [])
+        paths = [other.server.program, other.backups_path] + ([other.control.state] if other.run == "direct" else [])
         if _overlap(other.server.data.resolve(), data) or any(p.resolve().is_relative_to(data) for p in paths):
             raise Problem(f"{refuse}{other.title} uses it too.")
     if not server.ini_path.is_file() and not (data / MARK).is_file():

@@ -10,6 +10,7 @@ from pathlib import Path
 
 from .errors import Problem
 from .files import clean_lines, looks_like_text
+from .mods import ModList
 from .sandbox import SandboxFile
 from .secret import HIDDEN, is_secret
 from .server import Server
@@ -18,6 +19,7 @@ PARTS = ("settings", "logs", "saves")
 INFO = "pz-server.json"
 FORMAT = 1
 MOD_DATA = ("Lua", "mod_storage")  # what mods keep outside the save
+DB_ENDS = ("", "-journal", "-wal", "-shm")  # after a crash, the database needs what lies next to it
 SPOOL_BYTES = 16 << 20
 
 
@@ -26,9 +28,24 @@ def needs_stopped(parts, with_secrets=False):
     return "saves" in parts or with_secrets
 
 
+def _cannot_read(error):
+    raise error
+
+
+def walk(folder):
+    """The files in a folder. Links to folders are followed: a local mod or the save may be one."""
+    for here, folders, files in os.walk(folder, onerror=_cannot_read, followlinks=True):
+        folders.sort()
+        for name in sorted(files):
+            path = Path(here, name)
+            if path.is_file():
+                yield path
+
+
 class _Pack:
-    def __init__(self, archive, top, with_secrets):
+    def __init__(self, archive, top, with_secrets, keep_modes):
         self._archive, self._top, self._with_secrets = archive, top, with_secrets
+        self._keep_modes = keep_modes
 
     def data(self, name, data, changed=None):
         entry = tarfile.TarInfo(f"{self._top}/{name}")
@@ -46,18 +63,15 @@ class _Pack:
 
     def _add(self, name, file, size, path):
         entry = tarfile.TarInfo(f"{self._top}/{name}")
-        entry.size, entry.mtime, entry.mode = size, path.stat().st_mtime, 0o600
+        status = path.stat()
+        entry.size, entry.mtime, entry.mode = size, status.st_mtime, status.st_mode & 0o777 if self._keep_modes else 0o600
         file.seek(0)
         self._archive.addfile(entry, file)
 
     def folder(self, name, folder, may_hold_secrets=False):
-        # Links to folders are followed: a local mod or the save may be one.
-        for here, folders, files in os.walk(folder, followlinks=True):
-            folders.sort()
-            for file in sorted(files):
-                path = Path(here, file)
-                if path.is_file():
-                    self.file(f"{name}/{path.relative_to(folder).as_posix()}", path, may_hold_secrets)
+        if folder.is_dir():
+            for path in walk(folder):
+                self.file(f"{name}/{path.relative_to(folder).as_posix()}", path, may_hold_secrets)
 
 
 def _clean_sandbox(path):
@@ -69,21 +83,25 @@ def _clean_sandbox(path):
     return sandbox.text().encode("utf-8")
 
 
-def write_export(server, out, title, parts=("settings",), with_secrets=False, log_paths=()):
-    """Writes a .tar.gz to the binary file. log_paths: logs that are outside the server's data folder or its Logs/."""
+def write_export(server, out, title, parts=("settings",), with_secrets=False, log_paths=(), backup=None):
+    """Writes a .tar.gz to the binary file.
+
+    log_paths: logs that are outside the server's data folder or its Logs/. backup: for Backups, which also packs a
+    server that is not complete; goes into the description.
+    """
     unknown = set(parts) - set(PARTS)
     if unknown or not parts:
         raise Problem(f"An export has these parts: {', '.join(PARTS)}")
     if needs_stopped(parts, with_secrets):
         server.check_stopped()
-    if "saves" in parts and not server.saves_path.is_dir():
+    if "saves" in parts and backup is None and not server.saves_path.is_dir():
         raise Problem(f"There is no save in {server.saves_path}.")
-    mod_list = server.mod_list()
+    mod_list = server.mod_list() if backup is None or server.ini_path.is_file() else ModList((), ())
     info = {"format": FORMAT, "name": server.name, "parts": sorted(parts), "secrets": with_secrets,
-            "mods": mod_list.mods, "workshop_items": mod_list.items}
+            "mods": mod_list.mods, "workshop_items": mod_list.items, **(backup or {})}
     try:
         with tarfile.open(fileobj=out, mode="w:gz", compresslevel=6) as archive:
-            pack = _Pack(archive, title, with_secrets)
+            pack = _Pack(archive, title, with_secrets, backup is not None)
             pack.data(INFO, json.dumps(info, indent=2, ensure_ascii=False).encode("utf-8"))
             if "settings" in parts:
                 for path in server.settings_paths():
@@ -102,8 +120,10 @@ def write_export(server, out, title, parts=("settings",), with_secrets=False, lo
                 pack.folder(f"Saves/Multiplayer/{server.name}", server.saves_path)
                 for name in MOD_DATA:
                     pack.folder(name, server.data / name, may_hold_secrets=True)
-            if with_secrets and server.db_path.is_file():
-                pack.file(f"db/{server.db_path.name}", server.db_path)
+            if with_secrets:
+                for path in (server.db_path.with_name(server.db_path.name + end) for end in DB_ENDS):
+                    if path.is_file():
+                        pack.file(f"db/{path.name}", path)
     except OSError as error:
         raise Problem(f"The export failed: {error}") from None
 

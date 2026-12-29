@@ -30,6 +30,14 @@ if mode == "stuck":
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
 for line in sys.stdin:
     print("command", line.strip(), flush=True)
+    if line.strip() == "players":
+        print(f"Players connected ({os.environ.get('FAKE_PLAYERS', 0)}): ", flush=True)
+    if line.strip() == "save":
+        print("World saved", flush=True)  # the real server says this before it begins
+        time.sleep(0.5)
+        for save in data.glob("Saves/Multiplayer/*"):
+            (save / "saved.bin").write_text("saved")
+        print("Saving took 1.0 ms", flush=True)
     if line.strip() == "quit" and mode != "stuck":
         ini = data / "Server" / f"{name}.ini"
         if ini.exists():

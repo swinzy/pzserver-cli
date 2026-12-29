@@ -1,6 +1,6 @@
 # pz-server
 
-Manages Project Zomboid (Build 42) dedicated servers from the command line: start and stop, settings, sandbox options, mods, logs and exports.
+Manages Project Zomboid (Build 42) dedicated servers from the command line: start and stop, settings, sandbox options, mods, logs, exports and backups.
 
 **Early version.** It works for Linux servers that it starts itself, that run as a systemd unit, or that run in a Podman or Docker container; on the same machine or over SSH.
 
@@ -64,6 +64,7 @@ A server on another machine: see [docs/ssh.md](docs/ssh.md).
 | `memory` | such as `"8g"` (`direct`) | the game's setting |
 | `own_workshop` | `true` to keep Workshop downloads apart from other servers with the same `program` (`direct`) | `false`; `servers create` sets `true` |
 | `steam` | `false` to run without Steam (`direct`) | `true` |
+| `backups` | folder for backups, outside `data` and `program`; each server gets a folder in it | `~/.local/state/pz-server/backups` |
 | `state` | folder for the log and the console (`direct`) | `pz-server` in `data` |
 
 ## Commands
@@ -91,6 +92,12 @@ files show PATH [--head LINES | --tail LINES]
 files get PATH [TARGET]
 
 export [settings] [logs] [saves] [-o FILE] [--with-secrets] [-r]
+
+backups create [-r]
+backups list
+backups get BACKUP [TARGET]
+backups restore BACKUP [-r] [--yes]
+backups delete BACKUP ... [--yes]
 
 servers list
 servers add SERVER --program FOLDER --data FOLDER [...]
@@ -126,9 +133,22 @@ hosts install SERVER
 | `logs` | the logs, with player names, Steam IDs, IP addresses and chat |
 | `saves` | the world with its characters, and what mods keep in `Lua/` and `mod_storage/` |
 
-- Passwords and tokens are hidden. `--with-secrets` keeps them and adds the player accounts: use it for full backups and for moving a server, and do not share that file.
+- Passwords and tokens are hidden. `--with-secrets` keeps them and adds the player accounts: use it for moving a server, and do not share that file.
 - `saves` and `--with-secrets` need a stopped server. With `-r` it is stopped, packed and started again.
 - For a server on another machine, the file is saved on yours.
+
+## Backups
+A backup holds everything that belongs to one server: the world with its characters, the player accounts, the settings with their passwords, local mods, and what mods keep in `Lua/` and `mod_storage/`. Workshop downloads, the game and logs are not in it.
+
+- `backups create` keeps it on the server's machine, in a folder that only the server's user can read and that `files` does not show.
+- **The server may go on running.** It is told to save first, and its databases are copied safely. While someone plays, the world and the characters may still be a few seconds apart, and a warning says so. `-r` stops the server for an exact backup.
+- `backups restore` needs a stopped server, or `-r`. It replaces all of the above, also passwords and accounts, with what is in the backup. The state before is first kept as a backup of its own, named `...-before-restore`.
+- `backups get` copies a backup to your machine. **It holds passwords and accounts: do not share it.** To use such a file, make a server from it: `servers create NAME --from FILE --with-save`.
+- `backups delete` deletes for good. Nothing deletes old backups by itself; `backups list` shows how much space they take.
+- Backups are kept when a server is forgotten or deleted.
+- `mods/`, `Lua/` and `mod_storage/` belong to the data folder. If several servers share one data folder, a restore replaces these for all of them.
+- The backups are on the same machine as the server, by default on the same disk. Copy the important ones elsewhere.
+- The game also makes its own backups, in `backups/` in the data folder. They lack local mods, `Lua/` and `mod_storage/`.
 
 ## Several servers
 - `servers create` gives each server its own data folder, `~/.local/share/pz-server/<name>` unless you choose one with `--data`, and ports that no other server on the list uses.
@@ -147,7 +167,7 @@ See [docs/library.md](docs/library.md).
 ```bash
 cd tests && PYTHONPATH=.. python3 -m unittest
 ```
-`tests/real_game.py` tests with a real game server.
+`tests/real_game.py` and `tests/real_backup.py` test with a real game server.
 
 ## Licence
 MIT, see [LICENSE](LICENSE).

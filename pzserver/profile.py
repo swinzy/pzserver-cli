@@ -2,9 +2,11 @@
 import json
 import os
 import re
+import time
 import tomllib
 from pathlib import Path
 
+from .backup import Backups, players_in
 from .container import Container
 from .errors import Problem
 from .process import Process
@@ -16,7 +18,7 @@ from .textfile import read_text, write_text
 
 KEYS = {"program": str, "data": str, "name": str, "workshop": str, "run": str, "console": str,
         "port": int, "udp_port": int, "steam": bool, "own_workshop": bool, "memory": str, "state": str,
-        "unit": str, "system_unit": bool, "container": str, "engine": str, "rcon_host": str}
+        "unit": str, "system_unit": bool, "container": str, "engine": str, "rcon_host": str, "backups": str}
 REMOTE_KEYS = {"host": str, "server": str, "command": str}
 ABOUT = {"program": "folder of the installed game server", "data": "folder with Server/ and Saves/",
          "name": "the server's -servername (default: servertest)", "workshop": "folder of the Workshop items",
@@ -25,8 +27,11 @@ ABOUT = {"program": "folder of the installed game server", "data": "folder with 
          "steam": "true or false", "own_workshop": "true to keep Workshop downloads apart from other servers", "memory": "such as 8g", "state": "folder for the log and the console",
          "unit": "the systemd unit", "system_unit": "true if it is not a user unit",
          "container": "name of the container", "engine": "podman or docker", "rcon_host": "address for RCON",
+         "backups": "folder for backups; not in data or program",
          "host": "another machine, such as ssh:myserver", "server": "its name on that machine",
          "command": "where pz-server is on that machine"}
+SAVED = "Saving took"
+SAVE_SECONDS, PLAYERS_SECONDS, POLL_SECONDS = 120, 5, 0.2
 RUN_KEYS = {"direct": {"port", "udp_port", "steam", "memory", "state", "own_workshop"},
             "systemd": {"unit", "system_unit"},
             "container": {"container", "engine"}}
@@ -34,6 +39,10 @@ RUN_KEYS = {"direct": {"port", "udp_port", "steam", "memory", "state", "own_work
 
 def config_folder():
     return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "pz-server"
+
+
+def state_folder():
+    return Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "pz-server"
 
 
 def names():
@@ -160,7 +169,7 @@ class Profile:
         for key in ("program", "data"):
             if not values.get(key):
                 raise Problem(f"{key} is missing")
-        folder = {key: Path(values[key]).expanduser() for key in ("program", "data", "workshop", "state")
+        folder = {key: Path(values[key]).expanduser() for key in ("program", "data", "workshop", "state", "backups")
                   if key in values}
         for key, path in folder.items():
             if not path.is_absolute():
@@ -190,6 +199,7 @@ class Profile:
             raise Problem("console has to be rcon, or fifo with run = \"direct\"")
         self.rcon_host = values.get("rcon_host", "127.0.0.1")
         self.control = control
+        self.backups_path = folder.get("backups", state_folder() / "backups") / title
         workshop = folder.get("workshop")
         if self.run == "direct" and control.own_workshop and not workshop:
             workshop = workshop_folder(control.game)
@@ -198,6 +208,37 @@ class Profile:
     @property
     def log_path(self):
         return self.control.log_path if self.run == "direct" else self.server.console_log_path
+
+    @property
+    def backups(self):
+        return Backups(self.server, self.backups_path)
+
+    def _wait_reply(self, line, find, seconds):
+        """Sends a command until find(reply and new log) gives something. None if it takes too long."""
+        try:
+            with open(self.log_path, "rb") as log:
+                start = log.seek(0, os.SEEK_END)
+                reply = self.send(line)
+                deadline = time.monotonic() + seconds
+                while True:
+                    late = time.monotonic() > deadline
+                    log.seek(start)
+                    found = find(reply + "\n" + log.read().decode("utf-8", "replace"))
+                    if found is not None or late:
+                        return found
+                    time.sleep(POLL_SECONDS)
+        except OSError as error:
+            raise Problem(f"Cannot read {self.log_path}: {error.strerror}") from None
+
+    def players(self):
+        """How many players are on the running server; None if it does not say."""
+        return self._wait_reply("players", players_in, PLAYERS_SECONDS)
+
+    def save_world(self):
+        """Returns once the running server has written its files."""
+        # It says "World saved" before it begins. An automatic save may have ended just before that.
+        if not self._wait_reply("save", lambda text: SAVED in text.partition("World saved")[2] or None, SAVE_SECONDS):
+            raise Problem(f"The server did not save the world within {SAVE_SECONDS} seconds.")
 
     def send(self, line):
         """Returns the reply; empty with a fifo, where the reply is in the log."""

@@ -56,9 +56,9 @@ class CliTest(FolderTest):
         out = self.run_cli("config", "set", "-r", "PVP", "true")
         self.assertLess(out.index("Stopped."), out.index("PVP: false -> true"))
         self.assertTrue(out.endswith("Players can join.\n"), out)
-        self.run_cli("send", "players")
+        self.run_cli("send", "hello")
         self.assertIn("Stopped.", self.run_cli("stop"))
-        self.assertIn("command players", self.run_cli("log", "-n", "2"))
+        self.assertIn("command hello", self.run_cli("log", "-n", "2"))
 
     def test_server_starts_again_after_a_failed_change(self):
         self.run_cli("start")

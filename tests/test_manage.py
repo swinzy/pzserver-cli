@@ -1,58 +1,14 @@
-import contextlib
-import io
 import os
 import shutil
-import sys
 import tarfile
 from pathlib import Path
 from unittest import mock
 
-from helpers import FolderTest, make_mod, write
-from pzserver import cli, manage, profile
-
-SANDBOX = 'SandboxVars = {\n    Zombies = 1,\n    Bot = {\n        ApiKey = "abc",\n        Speed = 2,\n    },\n}\n'
+from helpers import ProfileTest, make_mod, write
+from pzserver import manage, profile
 
 
-class ManageTest(FolderTest):
-    def setUp(self):
-        super().setUp()
-        self.home = self.folder / "home"
-        self.home.mkdir()
-        self.environment(HOME=str(self.home), XDG_CONFIG_HOME=str(self.folder / "config"),
-                         XDG_DATA_HOME=str(self.folder / "share"), PZ_ADMIN_PASSWORD="s3cret")
-        with self.ini.open("a") as ini:
-            ini.write("DefaultPort=16261\nUDPPort=16262\nRCONPort=27015\nRCONPassword=rconpw\nDiscordToken=tok\n"
-                      "# About it\n# Min: 0 Max: 9\nResetID=5\nServerPlayerID=6\n")
-        write(self.data / "Server/servertest_SandboxVars.lua", SANDBOX)
-        write(self.data / "Server/servertest_spawnregions.lua", '{ serverfile = "servertest_spawnpoints.lua" }\n')
-        write(self.data / "Saves/Multiplayer/servertest/map/1/2.bin", "\0world token=x")
-        write(self.data / "db/servertest.db", "s3cret\n")
-        write(self.data / "Lua/mod.txt", "token = abc\nx = 1\n")
-        write(self.data / "Logs/user.txt", "Password: abc\nhello\n")
-        make_mod(self.data / "mods/Local", "Local")
-        self.addCleanup(self.stop_all)
-
-    def stop_all(self):
-        for name in profile.names():
-            with contextlib.suppress(cli.Problem, AttributeError):
-                control = profile.load(name).control
-                if control.is_running():
-                    control.kill()
-
-    def run_cli(self, *args, answer=None):
-        out = io.StringIO()
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out), \
-                mock.patch.object(sys, "stdin", mock.Mock(isatty=lambda: answer is not None)), \
-                mock.patch("builtins.input", return_value=answer):
-            try:
-                cli.run(args)
-            except SystemExit as error:
-                out.write(str(error.code))
-        return out.getvalue()
-
-    def add(self, name="old", *more):
-        return self.run_cli("servers", "add", name, "--program", str(self.program), "--data", str(self.data), *more)
-
+class ManageTest(ProfileTest):
     def snapshot(self, folder=None):
         return {p: p.read_bytes() for p in (folder or self.data).rglob("*") if p.is_file()}
 

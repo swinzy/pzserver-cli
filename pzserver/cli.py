@@ -456,6 +456,101 @@ def show_size(size):
     return f"{size:.1f} GB"
 
 
+# Backups
+
+def confirm(args, question):
+    if args.yes:
+        return
+    if not sys.stdin.isatty():
+        raise Problem("Use --yes to do this without being asked.")
+    if input(f"{question} [y/N] ").lower() not in ("y", "yes"):
+        raise Problem("Nothing was changed.")
+
+
+def confirm_restore(args, title):
+    confirm(args, f"Replace the world, characters, accounts, settings, passwords and local mods of {title} "
+                  f"with the backup {args.name}?")
+
+
+def confirm_delete(args, title):
+    confirm(args, f"Delete for good these backups of {title}: {', '.join(args.names)}?")
+
+
+def say_backup(backup):
+    say(f"Backup {backup.name} ({show_size(backup.size)})")
+
+
+def do_create_backup(server, args):
+    if args.restart or not server.control.is_running():
+        change(server, args, lambda: say_backup(server.backups.create()))
+        return
+    backups = server.backups
+    with Unattended():
+        players = server.players()
+        if players != 0:
+            warn(("it is not known if someone is playing." if players is None else f"players online: {players}.")
+                 + " The world and the characters may be a few seconds apart. For an exact backup use -r, "
+                   "which restarts the server.")
+        say("Saving the world ...")
+        server.save_world()
+        say_backup(backups.create(live=True))
+
+
+def do_list_backups(server, args):
+    backups = server.backups.list()
+    if not backups:
+        say("No backups. Use: pz-server backups create")
+        return
+    wide = max(len(backup.name) for backup in backups)
+    for backup in backups:
+        note = "cannot be read" if backup.live is None else "server was running" if backup.live else ""
+        say(f"{backup.name:<{wide}}  {show_size(backup.size):>7}  {note}".rstrip())
+    say(f"Together: {show_size(sum(backup.size for backup in backups))}")
+
+
+def do_restore_backup(server, args):
+    server.backups.get(args.name)
+    if server.control.is_running() and not args.restart:
+        raise Problem("The server is running. Stop it first, or use -r to restart it.")
+    confirm_restore(args, server.title)
+    say("Checking the backup ...")
+
+    def edit():
+        kept = restore()
+        say(f"Restored {args.name}." + (f" The state before is in the backup {kept.name}." if kept else ""))
+    with Unattended(), server.backups.opened(args.name) as restore:
+        change(server, args, edit)
+
+
+def do_delete_backups(server, args):
+    for name in args.names:
+        server.backups.get(name)
+    confirm_delete(args, server.title)
+    server.backups.delete(*args.names)
+    say("Deleted.")
+
+
+def backup_target(args, title):
+    target = Path(args.target or ".").expanduser()
+    return target / f"{title}-{args.name}.tar.gz" if target.is_dir() else target
+
+
+def do_get_backup(server, args):
+    with open(server.backups.get(args.name).path, "rb") as file:
+        if args.target == "-":
+            shutil.copyfileobj(file, sys.stdout.buffer)
+            sys.stdout.buffer.flush()
+            return
+        target = backup_target(args, server.title)
+        filelib.save_as(target, lambda out: shutil.copyfileobj(file, out))
+    say_copied(target)
+
+
+def say_copied(target):
+    say(f"{target} ({show_size(target.stat().st_size)})")
+    warn("it holds passwords, tokens and player accounts. Do not share it.")
+
+
 # The list of servers
 
 def given_values(args):
@@ -519,8 +614,12 @@ def do_delete_server(args):
         say(f"Also in this folder, and not from the game: {', '.join(unknown)}")
     if input("Type the name of the server to delete it: ") != args.name:
         raise Problem("That is not the name. Nothing was deleted.")
+    found = profile.load(args.name)
+    left, backups = found.backups.list(), found.backups_path
     manage.delete(args.name, args.force)
     say("Deleted. The game server itself is still there.")
+    if left:
+        say(f"Backups are kept too: {len(left)} ({show_size(sum(backup.size for backup in left))}) in {backups}")
 
 
 # Other machines
@@ -570,6 +669,23 @@ def run_remote(remote, args, argv):
         filelib.save_as(target, fetch)
         say_exported(target, args)
         return code
+    if args.action is do_get_backup and args.target != "-":
+        def fetch_backup(out):
+            nonlocal code
+            code = remote.run(["backups", "get", "--", args.name, "-"], stdout=out)
+            if code:
+                raise Problem("The backup was not copied.")
+        code, target = 0, backup_target(args, remote.title)
+        filelib.save_as(target, fetch_backup)
+        say_copied(target)
+        return code
+    # Asked here, because a restricted key gives no terminal there.
+    if args.action is do_restore_backup:
+        confirm_restore(args, remote.title)
+        argv = ["backups", "restore", "--yes", *(["-r"] if args.restart else []), "--", args.name]
+    if args.action is do_delete_backups:
+        confirm_delete(args, remote.title)
+        argv = ["backups", "delete", "--yes", "--", *args.names]
     # These may ask for a password.
     asks = args.action in (do_start, do_restart) or getattr(args, "restart", False) or \
         (args.action is do_set and args.value is None)
@@ -610,7 +726,12 @@ def serve(args):
     if getattr(wanted, "show_secrets", False) or getattr(wanted, "with_secrets", False):
         raise Problem("This key may only read, and without secrets." if args.read_only
                       else "This key may not see secrets.")
-    if args.read_only and not getattr(wanted, "read_only", False):
+    download, changes = wanted.action is do_get_backup, wanted.action in (do_restore_backup, do_delete_backups)
+    if download and not args.allow_backup_download:
+        raise Problem("This key may not download backups: they hold passwords and accounts.")
+    if changes and not args.allow_backup_changes:
+        raise Problem("This key may not restore or delete backups.")
+    if args.read_only and not download and not getattr(wanted, "read_only", False):
         raise Problem("This key may only read, and without secrets.")
     # These could run or replace any program of this user.
     if wanted.group in ("servers", "hosts", "serve"):
@@ -623,7 +744,7 @@ def serve(args):
     if isinstance(server, Remote):
         raise Problem(f"{server.title} is on another machine.")
     # Never write a file here that the other side names.
-    if wanted.action is do_get_file:
+    if wanted.action in (do_get_file, do_get_backup):
         wanted.target = "-"
     if wanted.action is do_export:
         wanted.output = "-"
@@ -713,6 +834,20 @@ def parser():
     export.add_argument("--with-secrets", action="store_true",
                         help="also passwords, tokens and player accounts, for a full backup")
 
+    backups = groups.add_parser("backups", help="full backups, kept on the server's machine").add_subparsers(
+        dest="command", required=True, metavar="COMMAND")
+    add(backups, "create", do_create_backup, "make a backup, also while the server runs", restart=True)
+    add(backups, "list", do_list_backups, "show the backups", read_only=True)
+    get_backup = add(backups, "get", do_get_backup, "copy a backup to this machine")
+    restore = add(backups, "restore", do_restore_backup, "bring the server back to a backup", restart=True)
+    for command in (get_backup, restore):
+        command.add_argument("name", metavar="BACKUP")
+    get_backup.add_argument("target", nargs="?", metavar="TARGET", help="a folder or a new file; - for the output")
+    delete_backups = add(backups, "delete", do_delete_backups, "delete backups for good")
+    delete_backups.add_argument("names", nargs="+", metavar="BACKUP")
+    for command in (restore, delete_backups):
+        command.add_argument("-y", "--yes", action="store_true", help="do not ask")
+
     servers = groups.add_parser("servers", help="the list of servers").add_subparsers(
         dest="command", required=True, metavar="COMMAND")
     add(servers, "list", do_list_servers, "show all servers")
@@ -739,7 +874,11 @@ def parser():
     host.add_argument("name", metavar="SERVER")
     host.add_argument("-y", "--yes", action="store_true", help="do not ask")
     only = groups.add_parser("serve", help="run the command of a restricted SSH key")
-    only.add_argument("--read-only", action="store_true", help="only commands that change nothing")
+    only.add_argument("--allow-backup-download", action="store_true",
+                      help="also download backups, with all passwords and accounts")
+    limit = only.add_mutually_exclusive_group()
+    limit.add_argument("--read-only", action="store_true", help="only commands that change nothing")
+    limit.add_argument("--allow-backup-changes", action="store_true", help="also restore and delete backups")
     return top
 
 

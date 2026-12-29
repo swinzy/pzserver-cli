@@ -27,15 +27,15 @@ class ProcessTest(FolderTest):
         self.assertEqual(other.pid(), self.process.pid())
         self.assertIsNone(Process(self.program, self.data, "other").pid())
         self.assertIsNone(Process(self.program, self.folder / "else").pid())
-        other.send("players")
+        other.send("hello")
         self.assertEqual(self.process.stop(20), "quit")
-        self.assertIn("command players\ncommand quit", self.process.read_log())
+        self.assertIn("command hello\ncommand quit", self.process.read_log())
         self.assertIsNone(self.process.stop())
         with self.assertRaisesRegex(Problem, "not open"):
             self.process.send("players")
         self.process.start(20)
-        self.assertNotIn("players", self.process.read_log())
-        self.assertIn("players", self.process.previous_log_path.read_text())
+        self.assertNotIn("hello", self.process.read_log())
+        self.assertIn("hello", self.process.previous_log_path.read_text())
 
     def test_inherited_lock(self):
         path = write(self.folder / "slot", "")

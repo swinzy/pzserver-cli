@@ -22,6 +22,12 @@ fi
 if [ "$host" = writer ]; then
     SSH_ORIGINAL_COMMAND="$*" exec "$HOME/.local/bin/pz-server" -s zomboid serve
 fi
+if [ "$host" = keeper ]; then
+    SSH_ORIGINAL_COMMAND="$*" exec "$HOME/.local/bin/pz-server" serve --allow-backup-download --allow-backup-changes
+fi
+if [ "$host" = fetcher ]; then
+    SSH_ORIGINAL_COMMAND="$*" exec "$HOME/.local/bin/pz-server" serve --read-only --allow-backup-download
+fi
 exec sh -c "$*"
 '''
 
@@ -35,13 +41,14 @@ class RemoteTest(FolderTest):
         super().setUp()
         self.home, self.there = self.folder / "home", self.folder / "there"
         write(self.folder / "bin/ssh", SSH).chmod(0o755)
-        for name, host in (("main", "main"), ("reader", "reader"), ("writer", "writer"), ("down", "down")):
-            write(self.home / f".config/pz-server/{name}.toml", f'host = "ssh:{host}"\nserver = "zomboid"\n')
+        for name in ("main", "reader", "writer", "keeper", "fetcher", "down"):
+            write(self.home / f".config/pz-server/{name}.toml", f'host = "ssh:{name}"\nserver = "zomboid"\n')
         write(self.there / ".config/pz-server/zomboid.toml", f'program = "{self.program}"\ndata = "{self.data}"\n')
         write(self.data / "Logs/big.txt", "".join(f"line {i}\n" for i in range(50)))
         self.environment(HOME=str(self.home), REMOTE_HOME=str(self.there), PZ_ADMIN_PASSWORD="s3cret",
                          PATH=f"{self.folder / 'bin'}:{os.environ['PATH']}")
-        os.environ.pop("XDG_CONFIG_HOME", None)
+        for name in ("XDG_CONFIG_HOME", "XDG_STATE_HOME"):
+            os.environ.pop(name, None)
         self.addCleanup(lambda: subprocess.run(["pkill", "-KILL", "-f", f"cachedir={self.data}"]))
 
     def tool(self, server, *args, code=0, cwd=None):
@@ -161,6 +168,40 @@ class RemoteTest(FolderTest):
                 done = subprocess.run(["ssh", "--", "writer", line], capture_output=True)
                 self.assertNotIn(b"uid=", done.stdout)
                 self.assertEqual((done.returncode == 0, stolen.exists()), (str(stolen) in line, False))
+
+    def test_backups(self):
+        self.install()
+        world = write(self.data / "Saves/Multiplayer/servertest/x.bin", "old")
+        out = self.folder / "out"
+        out.mkdir()
+        self.assertIn("may only read", self.tool("reader", "backups", "create", code=1))
+        self.assertIn("may only read", self.tool("fetcher", "backups", "create", code=1))
+        name = self.tool("writer", "backups", "create").split()[1]
+        for key in ("reader", "writer", "keeper", "fetcher"):
+            self.assertIn(name, self.tool(key, "backups", "list"))
+        for key in ("reader", "writer"):
+            self.assertIn("may not download", self.tool(key, "backups", "get", name, str(out), code=1))
+            self.assertIn("may not restore or delete", self.tool(key, "backups", "restore", name, "--yes", code=1))
+            self.assertIn("may not restore or delete", self.tool(key, "backups", "delete", name, "--yes", code=1))
+        self.assertIn("may not restore or delete", self.tool("fetcher", "backups", "delete", name, "--yes", code=1))
+        self.assertEqual(list(out.iterdir()), [])
+        for number, key in enumerate(("fetcher", "keeper", "main")):
+            target = out / f"{number}.tar.gz"
+            self.tool(key, "backups", "get", name, str(target))
+            self.assertEqual(target.stat().st_mode & 0o777, 0o600)
+            with tarfile.open(target) as archive:
+                self.assertIn("servertest/Saves/Multiplayer/servertest/x.bin", archive.getnames())
+        stolen = self.folder / "stolen"
+        subprocess.run(["ssh", "--", "keeper", f"x backups get {name} {stolen}"], stdout=subprocess.DEVNULL)
+        self.assertFalse(stolen.exists())
+        self.assertIn("no backup nope", self.tool("main", "backups", "get", "nope", str(out / "n"), code=1))
+        self.assertFalse((out / "n").exists())
+        world.write_text("new")
+        self.assertIn("Use --yes", self.tool("main", "backups", "restore", name, code=1))
+        self.assertIn(f"Restored {name}", self.tool("keeper", "backups", "restore", name, "--yes"))
+        self.assertEqual(world.read_text(), "old")
+        self.assertIn("Deleted", self.tool("keeper", "backups", "delete", name, "--yes"))
+        self.assertNotIn(f"{name} ", self.tool("main", "backups", "list"))
 
     def test_follow_ends_with_the_connection(self):
         write(self.data / "pz-server/server.log", "one\n")
