@@ -113,7 +113,7 @@ hosts install SERVER
 - `mods enable` turns on mods that are already on the server, and puts them at the end of the load order.
 - `mods remove` also deletes the server's copy of a local mod, and takes a Workshop item off the list once none of its mods is enabled. Files that Steam downloaded stay on the disk.
 - A new server asks for its admin password at the first start, or takes it from `PZ_ADMIN_PASSWORD`.
-- `files` paths start with `data/` or `program/`. Passwords and tokens in text files are hidden unless you add `--show-secrets`; account databases, keys and `.env` files are not shown.
+- `files` paths start with `data/` or `program/`. Passwords and tokens in text files are hidden unless you add `--show-secrets`; databases, the game's backups, archives, keys and `.env` files are not shown.
 - `start` and `restart` return once players can join, or with a warning after 10 minutes. The server then goes on starting.
 - `stop --force` ends a server that does not react, or stops a container whose world cannot be saved. What was not saved is lost.
 

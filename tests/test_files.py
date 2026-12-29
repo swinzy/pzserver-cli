@@ -135,6 +135,9 @@ class ServerFilesTest(FolderTest):
         self.outside = write(self.folder / "outside/secret.txt", "x")
         write(self.data / "db/servertest.db", "x")
         write(self.data / "db/notes.txt", "x")
+        write(self.data / "backups/startup/backup_1.zip", "x")
+        write(self.data / "backups/notes.txt", "x")
+        write(self.data / "Lua/old.tar.gz", "x")
         write(self.data / "Lua/server.key", "x")
         write(self.data / ".env", "x")
         os.symlink(self.outside, self.data / "link.txt")
@@ -146,12 +149,13 @@ class ServerFilesTest(FolderTest):
         self.assertIn("data/Server/servertest.ini", names)
         self.assertIn("program/start-server.sh", names)
         self.assertIn("data/link.txt", names)
-        for hidden in ("data/db", "data/.env", "data/Lua/server.key", "data/linked/secret.txt"):
+        for hidden in ("data/db", "data/backups", "data/Lua/old.tar.gz", "data/.env", "data/Lua/server.key", "data/linked/secret.txt"):
             self.assertNotIn(hidden, names)
 
     def test_not_shown(self):
         for path in ("data/link.txt", "data/linked/secret.txt", "data/../outside/secret.txt", "data/db/notes.txt",
-                     "data/db/servertest.db", "data/.env", "data/Lua/server.key", "data/console", "data/Server",
+                     "data/db/servertest.db", "data/backups/startup/backup_1.zip", "data/backups/notes.txt",
+                     "data/Lua/old.tar.gz", "data/.env", "data/Lua/server.key", "data/console", "data/Server",
                      "data", "", "/etc/passwd", "etc/passwd", "data/x\0y", "data/nope"):
             with self.subTest(path=path), self.assertRaises(Problem):
                 self.files.open(path)[0].close()

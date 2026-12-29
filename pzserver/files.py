@@ -8,7 +8,10 @@ from .errors import Problem
 from .secret import redact
 
 HIDDEN_FILES = (".env", ".env.*", "*.env", "*.db", "*.db-*", "*.sqlite", "*.sqlite3", "*.key", "*.pem", "*.p12",
-                "*.pfx", "id_rsa*", "id_ed25519*", "id_ecdsa*", "*.pass", "*.secret", "*.secrets")
+                "*.pfx", "id_rsa*", "id_ed25519*", "id_ecdsa*", "*.pass", "*.secret", "*.secrets",
+                # Copies of a database, and archives: the game's own backups hold the accounts and all settings.
+                "*.db.*", "*.db_*", "*.db~", "*.sqlite.*", "*.sqlite3.*",
+                "*.zip", "*.7z", "*.rar", "*.tar", "*.tar.*", "*.tgz", "*.gz", "*.bz2", "*.xz", "*.zst")
 SNIFF_BYTES = 8192
 
 
@@ -17,12 +20,12 @@ class ServerFiles:
 
     def __init__(self, server):
         self._roots = {"data": server.data.resolve(), "program": server.program.resolve()}
-        self._accounts = server.db_path.parent.resolve()
+        self._private = (server.db_path.parent.resolve(), (server.data / "backups").resolve())
 
     def _is_hidden(self, path):
         parts = [part for root in self._roots.values() if path.is_relative_to(root)
                  for part in path.relative_to(root).parts]
-        return path.is_relative_to(self._accounts) or any(
+        return any(path.is_relative_to(folder) for folder in self._private) or any(
             fnmatch.fnmatchcase(part.lower(), pattern) for part in parts for pattern in HIDDEN_FILES)
 
     def _resolve(self, text):
