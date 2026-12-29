@@ -24,6 +24,6 @@ restrict,from="192.0.2.10",command="$HOME/.local/bin/pz-server -s zomboid serve 
 - **Allowed:** `status`, `log`, `config list` and `get`, `sandbox list` and `get`, `mods list`, `files list`, `show` and `get`.
 - **Refused:** everything else, also `send`, `export`, `servers` and `--show-secrets`. There is no shell, no port forwarding and no file transfer.
 - Without `-s zomboid` the key may read all servers that are described there.
-- **What it sees:** passwords and tokens in settings are hidden, and databases, the game's backups, archives, key files and `.env` files are not shown. Logs are shown as they are, with player names, Steam IDs, IP addresses and chat.
+- **What it sees:** passwords and tokens in settings are hidden, and databases, the game's backups, archives, key files and `.env` files are not shown. Logs are shown without the passwords that the game writes into them, but with player names, Steam IDs, IP addresses and chat.
 - **To allow changes too,** leave out `--read-only`. The key may then also start and stop the server, change settings and mods, send console commands and export. It still gets no shell, sees no passwords, and may not use `servers` or `hosts`. Give it only to someone you trust with the server: mods run code there, and console commands can make anyone an admin.
 - `pz-server` itself enforces these limits. The key belongs to the account that runs the server, so this is weaker than a separate account or a read-only mount.

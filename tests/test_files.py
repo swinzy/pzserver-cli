@@ -128,6 +128,31 @@ class SecretTest(FolderTest):
                 self.assertEqual("<hidden>" in redact(text), hidden)
 
 
+class LogSecretsTest(FolderTest):
+    def test_passwords_in_the_games_logs(self):
+        console = 'LOG  : General      f:0 st:1,2,3> command entered via server console (System.in): '
+        for line, kept in ((console + '"setpassword "tester" "PW x""', "tester"),
+                           (console + '"adduser tester PW"', "tester"),
+                           (console + '"adduser "big tester" "PW""', "big tester"),
+                           (console + '"changeoption RCONPassword PW"', "RCONPassword"),
+                           (console + '"changeoption "DiscordToken" "PW""', "DiscordToken"),
+                           ("[29-12-26 16:00] admin created user tester with password PW x.", "tester"),
+                           ("Option : RCONPassword is now : PW.", "RCONPassword"),
+                           ("admin changed option RCONPassword=PW.", "RCONPassword"),
+                           ("Your new password is PW", "Your new"),
+                           ("Command line admin password: PW", "Command line"),
+                           ("arguments: -adminpassword PW", "arguments")):
+            with self.subTest(line=line):
+                text = redact(f"before\n{line}\nafter\n")
+                self.assertNotIn("PW", text)
+                self.assertIn(kept, text)
+                self.assertTrue(text.startswith("before\n") and text.endswith("<hidden>\nafter\n"))
+        for line in (console + '"changeoption PVP true"', "Option : PVP is now : true.", console + '"players"',
+                     "admin created user tester without password", "User tester is now admin",
+                     "admin changing password for the tester"):
+            self.assertEqual(redact(line), line)
+
+
 class ServerFilesTest(FolderTest):
     def setUp(self):
         super().setUp()
