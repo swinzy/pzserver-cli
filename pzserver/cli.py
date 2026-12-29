@@ -25,6 +25,8 @@ from .startup import StartWatch
 from .textfile import check_writable
 
 FOLLOW_SECONDS = 0.5
+# Console commands that can neither change a password nor give anyone rights.
+HARMLESS_COMMANDS = ("players", "save", "servermsg")
 
 
 def say(text, stream=None):
@@ -93,6 +95,8 @@ def do_start(server, args):
         return
     password = None
     if not server.server.db_path.exists():
+        if getattr(args, "no_passwords", False):
+            raise Problem("A new server needs an admin password, which this key may not set.")
         # Only a new server asks for it. It is never an argument, because others could see it.
         password = os.environ.get("PZ_ADMIN_PASSWORD") or new_password()
     try:
@@ -138,6 +142,11 @@ def do_restart(server, args):
 def do_status(server, args):
     running = server.control.is_running()
     say(f"{server.title}: {'running' if running else 'stopped'}")
+    if running:
+        with contextlib.suppress(Problem):  # still starting, or RCON is off
+            players = server.players()
+            if players is not None:
+                say(f"players: {players}")
     if server.server.ini_path.exists():
         enabled = server.server.mod_list()
         say(f"mods: {len(enabled.mods)}")
@@ -726,6 +735,8 @@ def serve(args):
     if getattr(wanted, "show_secrets", False) or getattr(wanted, "with_secrets", False):
         raise Problem("This key may only read, and without secrets." if args.read_only
                       else "This key may not see secrets.")
+    if args.no_passwords:
+        check_no_passwords(args, wanted)
     download, changes = wanted.action is do_get_backup, wanted.action in (do_restore_backup, do_delete_backups)
     if download and not args.allow_backup_download:
         raise Problem("This key may not download backups: they hold passwords and accounts.")
@@ -749,6 +760,23 @@ def serve(args):
     if wanted.action is do_export:
         wanted.output = "-"
     wanted.action(server, wanted)
+
+
+def check_no_passwords(args, wanted):
+    """For a key that may change the server, but neither see nor set a password."""
+    wanted.no_passwords = True
+    if args.allow_backup_download:
+        raise Problem("--no-passwords does not go with --allow-backup-download: backups hold all passwords.")
+    if wanted.action is do_send:
+        text = " ".join(wanted.text)
+        if text.split(" ")[0] not in HARMLESS_COMMANDS or not text.isprintable():
+            raise Problem(f"This key may only send these commands: {', '.join(HARMLESS_COMMANDS)}")
+    elif wanted.action is do_set:
+        if is_secret(wanted.name):
+            raise Problem("This key may not set passwords and tokens.")
+    elif not wanted.read_only and wanted.action not in (
+            do_start, do_stop, do_restart, do_change_mods, do_install_mods, do_export, do_create_backup):
+        raise Problem("This key may not do this, because it could reveal or change passwords.")
 
 
 def positive(text):
@@ -878,6 +906,8 @@ def parser():
                       help="also download backups, with all passwords and accounts")
     limit = only.add_mutually_exclusive_group()
     limit.add_argument("--read-only", action="store_true", help="only commands that change nothing")
+    limit.add_argument("--no-passwords", action="store_true",
+                       help="also changes, but no passwords, and only harmless console commands")
     limit.add_argument("--allow-backup-changes", action="store_true", help="also restore and delete backups")
     return top
 

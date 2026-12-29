@@ -14,19 +14,39 @@ All commands then work as usual. `mods install` sends the folders over, and `fil
 
 A change with `-r` is finished even if the connection breaks in the middle, so the server does not stay stopped.
 
-## A restricted key
-For someone, or a program, that may look but not touch. Make a key pair for this alone, and put the public key into `~/.ssh/authorized_keys` on the server's machine, as one line:
+## Restricted keys
+For someone, or a program, that should only do some things. Make a key pair for this alone, and put the public key into `~/.ssh/authorized_keys` on the server's machine, as one line:
 
 ```
 restrict,from="192.0.2.10",command="$HOME/.local/bin/pz-server -s zomboid serve --read-only" ssh-ed25519 AAAA...
 ```
 
-- **Allowed:** `status`, `log`, `config list` and `get`, `sandbox list` and `get`, `mods list`, `files list`, `show` and `get`, `backups list`.
-- **Refused:** everything else, also `send`, `export`, `servers` and `--show-secrets`. There is no shell, no port forwarding and no file transfer.
-- Without `-s zomboid` the key may read all servers that are described there.
-- **What it sees:** passwords and tokens in settings are hidden, and databases, the game's backups, archives, key files and `.env` files are not shown. Logs are shown without the passwords that the game writes into them, but with player names, Steam IDs, IP addresses and chat.
-- **To allow changes too,** leave out `--read-only`. The key may then also start and stop the server, change settings and mods, send console commands, export and make backups. It still gets no shell, sees no passwords, and may not use `servers` or `hosts`. Give it only to someone you trust with the server: mods run code there, and console commands can make anyone an admin.
-- **Backups** hold all passwords and accounts, so these need an option of their own after `serve`:
-  - `--allow-backup-download` also allows `backups get`. It works with `--read-only` too, for a machine that only collects backups.
-  - `--allow-backup-changes` also allows `backups restore` and `backups delete`. It does not go with `--read-only`.
+What comes after `serve` says what the key may do:
+
+| | `--read-only` | `--no-passwords` | nothing |
+|---|---|---|---|
+| `status`, `log`, `files`; showing settings, mods and the list of backups | yes | yes | yes |
+| Change settings and sandbox options | no | yes, except passwords and tokens | yes |
+| Add, install, enable, disable, remove and order mods | no | yes | yes |
+| `start`, `stop`, `restart` | no | yes | yes |
+| `export` without passwords, `backups create` | no | yes | yes |
+| Console commands (`send`) | no | only `players`, `save` and `servermsg` | all |
+| Set passwords and tokens | no | no | yes |
+| Show passwords and tokens | no | no | no |
+| `backups get` | with `--allow-backup-download` | no | with `--allow-backup-download` |
+| `backups restore` and `delete` | no | no | with `--allow-backup-changes` |
+
+No key gets a shell, port forwarding, file transfer, `servers` or `hosts`. Without `-s zomboid` a key may use all servers that are described there.
+
+### What these limits do not stop
+**Read this before you give a key to anyone.**
+
+- **Whoever can add mods can get the passwords.** Mods are programs that run inside the server. A few lines are enough to read `RCONPassword`, the password for joining and the Discord token, and to write them into a log in a form that is not recognised and hidden. This also goes for Workshop mods, because anyone can publish one. So `--no-passwords` prevents accidents: it does not stop someone who means harm. Give it only to people and programs that you trust.
+- **A key with nothing after `serve` can take over the game server.** It sees no passwords, but it can set new ones, and console commands can reset any player's password or make anyone an admin.
+- **Every key that can change things can do damage,** for example with bad settings or by removing mods. Make backups, and keep copies where the key cannot reach them.
+- **Backups hold everything:** settings with their passwords, and all player accounts. Treat a copy like a list of passwords. If one gets into the wrong hands, change all passwords and tokens.
+- **Hiding goes by names and known patterns.** Settings count as secret if their name says so, such as `...Password`, `...Token` or `Webhook...`, and the game's own log lines about passwords are known. A mod that keeps a password under another name, or logs it in its own way, is not recognised.
+- **Every key, even with `--read-only`, sees personal data:** player names, Steam IDs, IP addresses and chat in the logs.
 - `pz-server` itself enforces these limits. The key belongs to the account that runs the server, so this is weaker than a separate account or a read-only mount.
+
+If you think that a key was misused: remove its line from `authorized_keys`, remove mods that you do not know, change the passwords and tokens in the settings and the admins' passwords, and check who is an admin.

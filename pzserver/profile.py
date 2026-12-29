@@ -9,7 +9,7 @@ from pathlib import Path
 from .backup import Backups, players_in
 from .container import Container
 from .errors import Problem
-from .process import Process
+from .process import STARTED, Process
 from .rcon import send_command
 from .remote import Remote
 from .server import Server, workshop_folder
@@ -214,7 +214,10 @@ class Profile:
         return Backups(self.server, self.backups_path)
 
     def _wait_reply(self, line, find, seconds):
-        """Sends a command until find(reply and new log) gives something. None if it takes too long."""
+        """Sends a command and waits until find(reply and new log) gives something. None if it takes too long."""
+        if self.run == "direct" and STARTED not in self.control.read_log():
+            # A new server may be asking for its admin password, and would take the command for it.
+            raise Problem("The server is still starting.")
         try:
             with open(self.log_path, "rb") as log:
                 start = log.seek(0, os.SEEK_END)

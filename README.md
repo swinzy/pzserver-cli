@@ -121,6 +121,8 @@ hosts install SERVER
 - `mods remove` also deletes the server's copy of a local mod, and takes a Workshop item off the list once none of its mods is enabled. Files that Steam downloaded stay on the disk.
 - A new server asks for its admin password at the first start, or takes it from `PZ_ADMIN_PASSWORD`.
 - `files` paths start with `data/` or `program/`. Passwords and tokens in text files are hidden unless you add `--show-secrets`; databases, the game's backups, archives, keys and `.env` files are not shown.
+- Console commands that need quotes go into single quotes as a whole: `send 'servermsg "Restart in 5 minutes"'`.
+- `status` also shows how many players are online, if the server answers.
 - `start` and `restart` return once players can join, or with a warning after 10 minutes. The server then goes on starting.
 - `stop --force` ends a server that does not react, or stops a container whose world cannot be saved. What was not saved is lost.
 
@@ -159,6 +161,12 @@ A backup holds everything that belongs to one server: the world with its charact
   - A server that was added, not created, needs `--force`.
   - It refuses if the server runs, belongs to a systemd unit or container, or if the folder also holds other servers, single-player saves, the game or your home folder.
 - `servers` commands only work on the machine where they run, not over SSH.
+
+## Security
+- **Mods are programs.** Every mod on the server can read all its settings, also the passwords. Only add mods that you trust.
+- Backups, and exports made `--with-secrets`, hold passwords and player accounts. Do not share them.
+- Passwords are hidden in all output by the names of the settings and by the game's known log lines. A mod may log them in another way, so look at logs before you publish them.
+- SSH keys can be limited to reading, or to changes without passwords. See [docs/ssh.md](docs/ssh.md) for what that does and does not stop.
 
 ## Use from Python
 See [docs/library.md](docs/library.md).

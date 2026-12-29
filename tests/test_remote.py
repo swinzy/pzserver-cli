@@ -22,6 +22,9 @@ fi
 if [ "$host" = writer ]; then
     SSH_ORIGINAL_COMMAND="$*" exec "$HOME/.local/bin/pz-server" -s zomboid serve
 fi
+if [ "$host" = middle ]; then
+    SSH_ORIGINAL_COMMAND="$*" exec "$HOME/.local/bin/pz-server" -s zomboid serve --no-passwords
+fi
 if [ "$host" = keeper ]; then
     SSH_ORIGINAL_COMMAND="$*" exec "$HOME/.local/bin/pz-server" serve --allow-backup-download --allow-backup-changes
 fi
@@ -41,7 +44,7 @@ class RemoteTest(FolderTest):
         super().setUp()
         self.home, self.there = self.folder / "home", self.folder / "there"
         write(self.folder / "bin/ssh", SSH).chmod(0o755)
-        for name in ("main", "reader", "writer", "keeper", "fetcher", "down"):
+        for name in ("main", "reader", "writer", "middle", "keeper", "fetcher", "down"):
             write(self.home / f".config/pz-server/{name}.toml", f'host = "ssh:{name}"\nserver = "zomboid"\n')
         write(self.there / ".config/pz-server/zomboid.toml", f'program = "{self.program}"\ndata = "{self.data}"\n')
         write(self.data / "Logs/big.txt", "".join(f"line {i}\n" for i in range(50)))
@@ -168,6 +171,55 @@ class RemoteTest(FolderTest):
                 done = subprocess.run(["ssh", "--", "writer", line], capture_output=True)
                 self.assertNotIn(b"uid=", done.stdout)
                 self.assertEqual((done.returncode == 0, stolen.exists()), (str(stolen) in line, False))
+
+    def test_restricted_key_without_passwords(self):
+        self.install()
+        with self.ini.open("a") as ini:
+            ini.write("RCONPassword=pw1\nDiscordToken=\nWebhookAddress=\n")
+        write(self.data / "Server/servertest_SandboxVars.lua",
+              'SandboxVars = {\n    Zombies = 1,\n    Bot = {\n        ApiKey = "abc",\n    },\n}\n')
+        write(self.data / "Saves/Multiplayer/servertest/x.bin", "x")
+        self.assertIn("32 -> 8", self.tool("middle", "config", "set", "MaxPlayers", "8"))
+        self.assertIn("1 -> 2", self.tool("middle", "sandbox", "set", "Zombies", "2"))
+        self.assertIn("may not set", self.tool("middle", "start", code=1))  # there is no admin account yet
+        write(self.data / "db/servertest.db", "s3cret\n")
+        self.assertIn("Players can join", self.tool("middle", "start"))
+        self.assertIn("running\nplayers: 0\n", self.tool("middle", "status"))
+        self.assertIn("+ M", self.tool("middle", "mods", "install", "-r", str(make_mod(self.folder / "M", "M"))))
+        self.assertIn("- M", self.tool("middle", "mods", "remove", "-r", "M"))
+        for args in (("players",), ("save",), ("servermsg", "restart in 5 minutes")):
+            self.tool("middle", "send", *args)
+        name = self.tool("middle", "backups", "create").split("Backup ")[1].split()[0]
+        self.tool("middle", "restart")
+        self.tool("middle", "stop")
+        self.tool("middle", "export", "-o", str(self.folder / "settings.tar.gz"))
+        before = {p: p.read_bytes() for p in self.data.rglob("*") if p.is_file()}
+        for args in (("config", "set", "Password", "x"), ("config", "set", "password", "x"),
+                     ("config", "set", "RCONPassword", "x", "-r"), ("config", "set", "DiscordToken", "x"),
+                     ("config", "set", "WebhookAddress", "x"), ("sandbox", "set", "Bot.ApiKey", "x"),
+                     ("config", "set", "MaxPlayers", "8\nPassword=x"),
+                     ("config", "get", "Password", "--show-secrets"),
+                     ("files", "get", "--show-secrets", "data/Server/servertest.ini", "-"),
+                     ("export", "--with-secrets", "-o", str(self.folder / "all")),
+                     ("send", 'setpassword "admin" "x"'), ("send", "adduser", "a", "b"), ("send", "setaccesslevel", "a", "admin"),
+                     ("send", "changeoption", "Password", "x"), ("send", "/setpassword", "admin", "x"),
+                     ("send", "players\nsetpassword admin x"), ("send", "players\rsetpassword admin x"),
+                     ("send", " setpassword", "admin", "x"), ("send", "playersx"), ("send", "quit"),
+                     ("backups", "get", name, str(self.folder / "all")), ("backups", "restore", name, "--yes"),
+                     ("backups", "delete", name, "--yes")):
+            with self.subTest(args=args):
+                self.tool("middle", *args, code=1)
+        for line in ("", "sh", "x serve", "x servers list", "x hosts install main --yes", f"x mods install {self.folder}/M"):
+            with self.subTest(line=line):
+                self.assertNotEqual(subprocess.run(["ssh", "--", "middle", line], capture_output=True).returncode, 0)
+        self.assertEqual(before, {p: p.read_bytes() for p in self.data.rglob("*") if p.is_file()})
+        self.assertFalse((self.folder / "all").exists())
+        self.assertIn(name, self.tool("middle", "backups", "list"))
+        for options in (["--no-passwords", "--allow-backup-download"], ["--no-passwords", "--read-only"],
+                        ["--no-passwords", "--allow-backup-changes"]):
+            done = subprocess.run([self.there / ".local/bin/pz-server", "serve", *options], capture_output=True,
+                                  env={**os.environ, "HOME": str(self.there), "SSH_ORIGINAL_COMMAND": "x status"})
+            self.assertNotEqual(done.returncode, 0)
 
     def test_backups(self):
         self.install()

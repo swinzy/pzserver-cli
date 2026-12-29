@@ -2,9 +2,11 @@ import fcntl
 import os
 import subprocess
 import sys
+import time
 
 from helpers import FolderTest, write
 from pzserver import Problem, Process, StartTimeout
+from pzserver.profile import Profile
 
 
 class ProcessTest(FolderTest):
@@ -36,6 +38,18 @@ class ProcessTest(FolderTest):
         self.process.start(20)
         self.assertNotIn("hello", self.process.read_log())
         self.assertIn("hello", self.process.previous_log_path.read_text())
+
+    def test_status_does_not_answer_the_password_prompt(self):
+        profile = Profile("x", {"program": str(self.program), "data": str(self.data)})
+        self.addCleanup(lambda: profile.control.is_running() and profile.control.kill())
+        profile.control.spawn()
+        deadline = time.monotonic() + 10
+        while "administrator password" not in profile.control.read_log() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        for command in (profile.players, profile.save_world):
+            with self.assertRaisesRegex(Problem, "still starting"):
+                command()
+        self.assertNotIn("Confirm", profile.control.read_log())
 
     def test_inherited_lock(self):
         path = write(self.folder / "slot", "")
