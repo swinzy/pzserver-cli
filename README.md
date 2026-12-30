@@ -2,7 +2,9 @@
 
 Manages Project Zomboid (Build 42) dedicated servers from the command line: start and stop, settings, sandbox options, mods, logs, exports and backups.
 
-**Early version.** It works for Linux servers that it starts itself, that run as a systemd unit, or that run in a Podman or Docker container; on the same machine or over SSH.
+**Early version.** It works for Linux servers that it starts itself, that run as a systemd unit, or that run in a Podman or Docker container; on the same machine or over SSH. Docker has not been tested yet, only Podman.
+
+This is an unofficial tool. It is not affiliated with or endorsed by The Indie Stone, the makers of Project Zomboid.
 
 ## Install
 It needs Python 3.11 or later and nothing else.
@@ -115,7 +117,7 @@ hosts install SERVER
 - Sandbox options in groups are named like `ZombieLore.Speed`. Options of a new mod appear after the server has started with it once.
 - `set` without a value asks for it, so that a password is neither shown nor kept in the shell's history. Passwords and tokens are hidden in all output; `get --show-secrets` shows one.
 - `mods add` is for the Workshop: it only changes the settings, and the server downloads the files. `mods install` copies mods from folders to the server; if one of them cannot be installed, none is.
-- `mods add` finds the Mod ID by itself if the item has only one. For an item that is not public, give the Mod ID.
+- `mods add` finds the Mod ID by itself if the item has only one: it asks Steam's public web API about the item. For an item that is not public, give the Mod ID.
 - `mods disable` only takes mods out of the load order: local copies and Workshop items stay on the server.
 - `mods enable` turns on mods that are already on the server, and puts them at the end of the load order.
 - `mods remove` also deletes the server's copy of a local mod, and takes a Workshop item off the list once none of its mods is enabled. Files that Steam downloaded stay on the disk.

@@ -86,7 +86,7 @@ class CliTest(FolderTest):
     def test_add_and_install(self):
         one, two = make_mod(self.folder / "x/One", "One"), make_mod(self.folder / "x/Two", "Two")
         self.assertIn("mods install FOLDER", self.run_cli("mods", "add", str(one)))
-        self.assertIn("mods add 3863207125", self.run_cli("mods", "install", "3863207125"))
+        self.assertIn("mods add 1234567890", self.run_cli("mods", "install", "1234567890"))
         self.assertIn("No mods in", self.run_cli("mods", "install", str(one), str(self.data)))
         self.assertIn("same ID", self.run_cli("mods", "install", str(one), str(one)))
         self.assertFalse((self.data / "mods").exists())
