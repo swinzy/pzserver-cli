@@ -189,7 +189,8 @@ class Profile:
         elif self.run == "container":
             if not values.get("container"):
                 raise Problem("container is missing")
-            control = Container(values["container"], values.get("engine"), lambda: self.send("save"))
+            control = Container(values["container"], values.get("engine"), self.save_world,
+                                lambda: self.send("quit"))
         else:
             if not values.get("unit"):
                 raise Problem("unit is missing")

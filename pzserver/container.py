@@ -1,4 +1,5 @@
 """A server in an existing Podman or Docker container. The container is only started and stopped, never changed."""
+import contextlib
 import json
 import shutil
 import subprocess
@@ -10,11 +11,14 @@ STOP_SECONDS = 180
 
 
 class Container:
-    def __init__(self, name, engine=None, save=None):
-        """save: called before the container stops, because not every image saves the world by itself."""
+    def __init__(self, name, engine=None, save=None, quit=None):
+        """save: called before the container stops, and returns once the world is saved: not every image saves by itself.
+
+        quit: called after that, and tells the game to end: in some images the engine's stop signal never reaches it.
+        """
         if engine is not None and engine not in ENGINES:
             raise Problem(f"engine has to be {' or '.join(ENGINES)}")
-        self.name, self._engine, self._save = name, engine, save
+        self.name, self._engine, self._save, self._quit = name, engine, save, quit
 
     def _run(self, engine, *args):
         try:
@@ -71,6 +75,10 @@ class Container:
         except Problem as problem:
             if not force:
                 raise Problem(f"The world cannot be saved, so the server was not stopped. {problem}") from None
+        if self._quit is not None:
+            with contextlib.suppress(Problem):  # the engine stops it in any case
+                self._quit()
+        # Not only after the game has ended: the engine would start a container with a restart policy again.
         self._act("stop", "-t", str(timeout))
         # 128 + 9: it did not stop in time.
         return "SIGKILL" if self._details()["State"].get("ExitCode") == 137 else "stopped"

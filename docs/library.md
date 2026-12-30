@@ -45,7 +45,7 @@ print(control.read_log())
 - `pass_fds`: set it before the start to let the server inherit open file descriptors. A lock (`flock`) on such a file is held until the server ends, even after the caller has exited.
 - The admin password is typed into the console and never becomes an argument.
 
-`SystemdUnit(unit, user=True)` and `Container(name, engine=None, save=None)` have `is_running()`, `state()`, `start()` and `stop()`. They return at once from `start()`; to wait until players can join, make a `StartWatch(control, server.console_log_path)` before `start()` and call its `wait(timeout)` after it. `save` is called before the container stops; if it raises `Problem`, the container goes on running unless `force=True`.
+`SystemdUnit(unit, user=True)` and `Container(name, engine=None, save=None, quit=None)` have `is_running()`, `state()`, `start()` and `stop()`. They return at once from `start()`; to wait until players can join, make a `StartWatch(control, server.console_log_path)` before `start()` and call its `wait(timeout)` after it. `save` is called before the container stops; if it raises `Problem`, the container goes on running unless `force=True`. It has to return only when the world is written. `quit` is called after it and tells the game to end, because in some images the stop signal does not reach the game.
 
 ## `Backups(server, folder)`
 `folder` is for this server alone, and outside its data and program folders.

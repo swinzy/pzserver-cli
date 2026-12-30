@@ -2,7 +2,7 @@
 
 Manages Project Zomboid (Build 42) dedicated servers from the command line: start and stop, settings, sandbox options, mods, logs, exports and backups.
 
-**Early version.** It works for Linux servers that it starts itself, that run as a systemd unit, or that run in a Podman or Docker container; on the same machine or over SSH. Docker has not been tested yet, only Podman.
+**Early version.** It works for Linux servers that it starts itself, that run as a systemd unit, or that run in a Podman or Docker container; on the same machine or over SSH.
 
 This is an unofficial tool. It is not affiliated with or endorsed by The Indie Stone, the makers of Project Zomboid.
 
@@ -42,7 +42,7 @@ run = "systemd"
 unit = "zomboid.service"
 ```
 
-A server in a container that already exists. `program` and `data` are the folders outside the container. The world is saved over RCON before the container stops, so RCON has to be on:
+A server in a container that already exists. `program` and `data` are the folders outside the container. Before the container stops, the world is saved and the game is told to quit over RCON, so RCON has to be on:
 ```toml
 program = "/srv/zomboid/server"
 data = "/srv/zomboid/data"
