@@ -214,4 +214,4 @@ cd tests && PYTHONPATH=.. python3 -m unittest
 `tests/real_game.py` and `tests/real_backup.py` test with a real game server.
 
 ## Licence
-MIT, see [LICENSE](LICENSE).
+MIT, see [LICENSE](LICENSE), except for the logo: see [LICENSE-ARTWORK.md](LICENSE-ARTWORK.md).

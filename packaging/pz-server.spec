@@ -30,6 +30,10 @@ by The Indie Stone.
 
 %prep
 %autosetup -n pzserver-cli-%{version}
+# The logo is not MIT, and .gitattributes keeps it out of the source.
+test ! -e logo.png
+sed -i -e '/^<img src="logo.png"/,+1d' -e 's/, except for the logo: see .*/./' README.md
+! grep -i logo README.md
 
 %build
 sed 's|@DATADIR@|%{_datadir}|' packaging/pz-server.in > pz-server

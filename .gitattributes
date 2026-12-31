@@ -1,0 +1,3 @@
+# The logo is not under the MIT licence, so it is not in the archives of releases that packages are built from.
+/logo.png export-ignore
+/LICENSE-ARTWORK.md export-ignore
