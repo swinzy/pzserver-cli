@@ -1,6 +1,8 @@
 # pz-server
 
-<img src="logo.png" alt="The logo of pz-server: a terminal is connected to a server that holds a game world" width="256">
+<p align="center">
+  <img src="logo.png" alt="The logo of pz-server: a terminal is connected to a server that holds a game world" width="240">
+</p>
 
 Manages Project Zomboid (Build 42) dedicated servers from the command line: start and stop, settings, sandbox options, mods, logs, exports and backups.
 
@@ -9,12 +11,17 @@ Manages Project Zomboid (Build 42) dedicated servers from the command line: star
 This is an unofficial tool. It is not affiliated with or endorsed by The Indie Stone, the makers of Project Zomboid.
 
 ## Install
-It needs Python 3.11 or later and nothing else. For packages, and for changing from one to the other, see [docs/install.md](docs/install.md).
-
+**Fedora 44 and 45, AlmaLinux 10 and its relatives,** from COPR, with updates through `dnf`:
 ```bash
-python3 build.py
-install dist/pz-server ~/.local/bin/
+sudo dnf copr enable m1nicrusher/pz-tools
+sudo dnf install pz-server
 ```
+
+**Everything else,** or without root: one file that needs Python 3.11 or later and nothing else. Download `pz-server` from the [latest release](https://github.com/swinzy/pzserver-cli/releases/latest), then:
+```bash
+install -Dm 755 pz-server ~/.local/bin/pz-server
+```
+`python3 build.py` makes the same file from the source, in `dist/`. To change from the file to the package, see [docs/install.md](docs/install.md).
 
 ## A new server
 `pz-server` does not install the game. SteamCMD does:
@@ -36,7 +43,7 @@ program = "/home/me/pzserver"   # the installed game server
 data = "/home/me/Zomboid"       # the folder with Server/ and Saves/
 ```
 
-A server that runs as a systemd unit. The unit has to save the world when it stops, for example by sending `quit` to the console:
+A server that runs as a systemd unit. **This is also the one for a Quadlet container** (a `.container` file), because systemd starts and stops it. The unit has to save the world when it stops, for example by sending `quit` to the console:
 ```toml
 program = "/home/me/pzserver"
 data = "/home/me/Zomboid"
@@ -44,14 +51,13 @@ run = "systemd"
 unit = "zomboid.service"
 ```
 
-A server in a container that already exists. `program` and `data` are the folders outside the container. Before the container stops, the world is saved and the game is told to quit over RCON, so RCON has to be on:
+A server in a container that you made yourself with `podman` or `docker`, without systemd. `program` and `data` are the folders outside the container. Before the container stops, the world is saved and the game is told to quit over RCON, so RCON has to be on:
 ```toml
 program = "/srv/zomboid/server"
 data = "/srv/zomboid/data"
 run = "container"
 container = "zomboid"
 ```
-If systemd manages the container (Quadlet), use `run = "systemd"`.
 
 A server on another machine: see [docs/ssh.md](docs/ssh.md).
 

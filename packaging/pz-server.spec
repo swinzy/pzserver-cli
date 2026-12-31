@@ -32,7 +32,7 @@ by The Indie Stone.
 %autosetup -n pzserver-cli-%{version}
 # The logo is not MIT, and .gitattributes keeps it out of the source.
 test ! -e logo.png
-sed -i -e '/^<img src="logo.png"/,+1d' -e 's/, except for the logo: see .*/./' README.md
+sed -i -e '/^<p align="center">$/,/^$/d' -e 's/, except for the logo: see .*/./' README.md
 ! grep -i logo README.md
 
 %build

@@ -14,7 +14,7 @@ Updating or removing `pz-server` never touches servers, their settings, backups 
 The old file comes first in most shells, and keys and units name its path. So change those first, and delete it last.
 
 On the machine with the server:
-1. Install the package, and check it: `/usr/bin/pz-server --version`. The version must not be older than that of `~/.local/bin/pz-server`.
+1. Install the package from COPR as in the [README](../README.md#install), and check it: `/usr/bin/pz-server --version`. The version must not be older than that of `~/.local/bin/pz-server`.
 2. In `~/.ssh/authorized_keys`, in each line of a restricted key, replace `$HOME/.local/bin/pz-server` with `/usr/bin/pz-server`. Keep a session open until you have tried the key.
 3. If the server's unit applies pending changes, its line becomes `ExecStartPre=-/usr/bin/pz-server -s zomboid pending apply`. It counts from the next start on; run `systemctl --user daemon-reload` if you edited the file by hand.
 4. Delete the old file: `rm ~/.local/bin/pz-server`. Shells that are still open need `hash -r`.
@@ -30,4 +30,4 @@ The list of servers, backups and pending changes stay where they are; both use t
 ## Making a release
 1. Set the version in `pzserver/__init__.py` and in `packaging/pz-server.spec`, and add to its `%changelog`.
 2. Commit, bring it to `main`, and push the tag `vVERSION`.
-3. COPR builds the package from the tag: package type SCM, clone URL of this repository, committish `main`, spec file `packaging/pz-server.spec`, method "make srpm" (which uses `.copr/Makefile`).
+3. COPR builds the package in the project `pz-tools` from the tag: package type SCM, clone URL of this repository, committish `main`, spec file `packaging/pz-server.spec`, method "make srpm" (which uses `.copr/Makefile`).
