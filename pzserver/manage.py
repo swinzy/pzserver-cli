@@ -344,3 +344,4 @@ def delete(name, force=False):
     except OSError as error:
         raise Problem(f"Not everything could be deleted ({error}). The rest is in {going}") from None
     profile.forget(name)
+    profile.drop_pending(name)

@@ -19,6 +19,7 @@ from . import files as filelib
 from .errors import Problem, StartTimeout
 from .export import PARTS, needs_stopped, write_export
 from .mods import find_mods
+from .pending import Change
 from .remote import Remote, unpack_mods
 from .secret import HIDDEN, is_secret, redact
 from .startup import StartWatch
@@ -27,6 +28,11 @@ from .textfile import check_writable
 FOLLOW_SECONDS = 0.5
 # Console commands that can neither change a password nor give anyone rights.
 HARMLESS_COMMANDS = ("players", "save", "servermsg")
+NEEDS_YES = 3  # exit code: nothing was done, and --apply-pending would do it
+
+
+class NeedsYes(Problem):
+    pass
 
 
 def say(text, stream=None):
@@ -77,8 +83,9 @@ def do_start(server, args):
     control = server.control
     if control.is_running():
         raise Problem("The server is already running.")
-    say(f"Starting {server.title} ...")
     if server.run != "direct":
+        apply_pending(server)
+        say(f"Starting {server.title} ...")
         try:
             watch = StartWatch(control, server.server.console_log_path)
         except Problem as problem:
@@ -99,6 +106,8 @@ def do_start(server, args):
             raise Problem("A new server needs an admin password, which this key may not set.")
         # Only a new server asks for it. It is never an argument, because others could see it.
         password = os.environ.get("PZ_ADMIN_PASSWORD") or new_password()
+    apply_pending(server)
+    say(f"Starting {server.title} ...")
     try:
         control.start(admin_password=password)
     except StartTimeout as problem:
@@ -133,6 +142,13 @@ def do_stop(server, args):
     say("Stopped.")
 
 
+def do_stop_command(server, args):
+    with Unattended() if args.apply_pending else contextlib.nullcontext():
+        do_stop(server, args)
+        if args.apply_pending:
+            apply_pending(server)
+
+
 def do_restart(server, args):
     with Unattended():
         do_stop(server, args)
@@ -150,23 +166,145 @@ def do_status(server, args):
     if server.server.ini_path.exists():
         enabled = server.server.mod_list()
         say(f"mods: {len(enabled.mods)}")
+    waiting = server.pending.list()
+    if waiting:
+        say(f"pending changes: {len(waiting)}. {when_applied(server)}")
+        say(pending_text(waiting))
 
 
-def change(server, args, edit):
-    """Runs edit() with the server stopped. With -r it is started afterwards, whatever happens."""
+def check_may_stop(server, args):
+    if server.control.is_running() and not args.restart:
+        raise Problem("The server is running. Stop it first, or use -r to restart it"
+                      + (", or --pending to make the change at the next restart." if hasattr(args, "pending") else "."))
+
+
+def change(server, args, edit, pending="later"):
+    """Runs edit() with the server stopped. With -r it is started afterwards, whatever happens.
+
+    pending: "first" makes the pending changes before edit(), which is newer. With "later" only a start makes them.
+    "cancelled": edit() drops them.
+    """
+    check_may_stop(server, args)
     running = server.control.is_running()
-    if running and not args.restart:
-        raise Problem("The server is running. Stop it first, or use -r to restart it.")
+    if args.restart:
+        waiting = server.pending.list()
+        if waiting and pending != "cancelled":
+            say(f"These pending changes will be made too:\n{pending_text(waiting)}")
+    elif pending == "first":
+        confirm_pending(server, args)
     for path in (server.server.ini_path, server.server.sandbox_path):
         check_writable(path)
     with Unattended():
         if running:
             do_stop(server, args)
         try:
+            if pending == "first":
+                apply_pending(server)
             edit()
         finally:
             if args.restart:
                 do_start(server, args)
+
+
+# Pending changes
+
+def pending_text(changes):
+    return "\n".join(f"  {change.number}  {change}"
+                     + (f"\n     could not be made the last time: {change.error}" if change.error else "")
+                     for change in changes)
+
+
+def confirm_pending(server, args):
+    """Before a change that makes the pending ones at once, because it is newer and has to come after them."""
+    waiting = server.pending.list()
+    if not waiting or args.apply_pending:
+        return
+    text = (f"The server is stopped, and these changes wait for its next start:\n{pending_text(waiting)}\n"
+            "They have to be made before this one, and cannot be cancelled afterwards.")
+    if not sys.stdin.isatty():
+        raise NeedsYes(f"{text}\nNothing was changed. Use --apply-pending to go on. {OTHER_WAYS}")
+    say(text)
+    ask_pending()
+    args.apply_pending = True
+
+
+OTHER_WAYS = ("To drop them first, use: pz-server pending cancel. "
+              "To let this change wait as well, use --pending.")
+
+
+def ask_pending():
+    if input("Make them now, and then this change? [y/N] ").lower() not in ("y", "yes"):
+        raise Problem(f"Nothing was changed. {OTHER_WAYS}")
+
+
+def when_applied(server):
+    if server.run == "direct" or server.run == "systemd" and server.control.applies_pending():
+        return "They take effect when the server next starts."
+    return ("They take effect at the next start or restart with pz-server, but not if something else "
+            "restarts the server: see \"Pending changes\" in the README.")
+
+
+def apply_pending(server):
+    """Never fails, because the server has to start again in any case."""
+    try:
+        done = server.pending.apply()
+    except (Problem, OSError) as error:
+        warn(f"the pending changes were not made: {error}")
+        return
+    for change in done:
+        if change.error:
+            warn(f"not made, and still pending: {change}: {change.error}")
+        else:
+            say(f"Made the pending change: {change}")
+
+
+@contextlib.contextmanager
+def planned(server):
+    """The Server to plan a change on: with the pending changes, which are made first."""
+    if server.pending.list():
+        with server.pending.trial() as trial:
+            yield trial
+    else:
+        yield server.server
+
+
+def say_nothing(server):
+    say("Nothing to change once the pending changes are made. They still wait." if server.pending.list()
+        else "Nothing to change.")
+
+
+def queue(server, change, folders=()):
+    server.pending.add(change, folders)
+    waiting = server.pending.list()
+    say(f"Pending changes: {len(waiting)}. {when_applied(server)}")
+
+
+def do_list_pending(server, args):
+    waiting = server.pending.list()
+    if not waiting:
+        say("No pending changes.")
+        return
+    say(pending_text(waiting))
+    say(when_applied(server))
+
+
+def do_cancel_pending(server, args):
+    if bool(args.numbers) == args.all:
+        raise Problem("Give the numbers from \"pending list\", or --all.")
+    dropped = server.pending.cancel(*args.numbers)
+    for change in dropped:
+        say(f"Cancelled: {change}")
+    if not dropped:
+        say("No pending changes.")
+
+
+def do_apply_pending(server, args):
+    if not server.pending.list():
+        say("No pending changes.")
+        return
+    if server.control.is_running():
+        raise Problem("The server is running. Its pending changes are made when it next starts.")
+    apply_pending(server)
 
 
 # Settings
@@ -195,7 +333,11 @@ def do_list_settings(server, args):
 
 
 def open_settings(server, args):
-    return server.server.ini() if args.group == "config" else server.server.sandbox()
+    return settings_of(server.server, args)
+
+
+def settings_of(files, args):
+    return files.ini() if args.group == "config" else files.sandbox()
 
 
 def do_get(server, args):
@@ -207,13 +349,21 @@ def do_get(server, args):
 
 
 def do_set(server, args):
-    file = open_settings(server, args)
-    old = file.get(args.name)
+    open_settings(server, args).get(args.name)
+    if args.value is None and not args.pending and not args.restart and not server.control.is_running():
+        confirm_pending(server, args)  # not after the value was typed
     value = read_secret(args) if args.value is None else args.value
-    file.set(args.name, value)  # shows mistakes before the server is stopped
-    new = file.get(args.name)
+    with planned(server) as files:
+        file = settings_of(files, args)
+        old = file.get(args.name)
+        file.set(args.name, value)  # shows mistakes before the server is stopped
+        new = file.get(args.name)
     if new == old:
-        say("Nothing to change.")
+        say_nothing(server)
+        return
+    if args.pending:
+        say(f"{args.name}: {show_value(args.name, old)} -> {show_value(args.name, new)}")
+        queue(server, Change(args.group, "set", (args.name,), value))
         return
 
     def edit():
@@ -225,7 +375,7 @@ def do_set(server, args):
         say(f"{args.name}: {show_value(args.name, old)} -> {show_value(args.name, new)}")
         say(f"Previous file: {backup}")
 
-    change(server, args, edit)
+    change(server, args, edit, pending="first")
 
 
 def read_secret(args):
@@ -280,7 +430,36 @@ def check_folder(name):
 
 
 def do_change_mods(server, args):
+    with planned(server) as files:
+        plan = plan_mods(files, args)
+    if not plan:
+        say_nothing(server)
+        return
+    old, new, copies, deleted = plan
+    if args.pending:
+        folders = args.names if args.command == "install" else ()
+        queue(server, Change("mods", args.command, () if folders else tuple(args.names),
+                             item=getattr(args, "item", None)), folders)
+        return
     files = server.server
+
+    def edit():
+        if files.mod_list() != old:
+            raise Problem("The mods in the ini changed in the meantime. Nothing was changed, try again.")
+        for mod in copies:
+            files.copy_local(mod)
+            say(f"Copied {mod.id} to {files.mods_path / mod.folder.name}")
+        if new != old:
+            say(f"Previous file: {files.save_mod_list(new, expected=old)}")
+        for mod in deleted:
+            files.delete_local(mod.id)
+            say(f"Deleted {files.mods_path / mod.folder.name}")
+
+    change(server, args, edit, pending="first")
+
+
+def plan_mods(files, args):
+    """Shows what will change. Returns (old list, new list, mods to copy, mods to delete), or None."""
     old = files.mod_list()
     copies, deleted = [], []
     if args.command == "order":
@@ -296,10 +475,10 @@ def do_change_mods(server, args):
     else:
         if not is_number(args.item):
             raise Problem(f"Not a Workshop ID: {args.item}. For a mod in a folder, use: pz-server mods install FOLDER")
+        args.names = files.workshop_ids(args.item, args.names)  # may ask Steam, so only once
         new = files.plan_workshop(old, args.item, args.names)
     if new == old and not copies and not deleted:
-        say("Nothing to change.")
-        return
+        return None
     for sign, these, those in (("-", (*old.mods, *old.items), (*new.mods, *new.items)),
                                ("+", (*new.mods, *new.items), (*old.mods, *old.items))):
         for name in these:
@@ -312,20 +491,7 @@ def do_change_mods(server, args):
     for mod in copies:
         if mod.id in downloaded:
             warn(f"{mod.id} is also in Workshop item {downloaded[mod.id]}; the game may use that copy.")
-
-    def edit():
-        if files.mod_list() != old:
-            raise Problem("The mods in the ini changed in the meantime. Nothing was changed, try again.")
-        for mod in copies:
-            files.copy_local(mod)
-            say(f"Copied {mod.id} to {files.mods_path / mod.folder.name}")
-        if new != old:
-            say(f"Previous file: {files.save_mod_list(new, expected=old)}")
-        for mod in deleted:
-            files.delete_local(mod.id)
-            say(f"Deleted {mod.folder}")
-
-    change(server, args, edit)
+    return old, new, copies, deleted
 
 
 # Console and log
@@ -478,7 +644,7 @@ def confirm(args, question):
 
 def confirm_restore(args, title):
     confirm(args, f"Replace the world, characters, accounts, settings, passwords and local mods of {title} "
-                  f"with the backup {args.name}?")
+                  f"with the backup {args.name}, and cancel its pending changes?")
 
 
 def confirm_delete(args, title):
@@ -519,16 +685,18 @@ def do_list_backups(server, args):
 
 def do_restore_backup(server, args):
     server.backups.get(args.name)
-    if server.control.is_running() and not args.restart:
-        raise Problem("The server is running. Stop it first, or use -r to restart it.")
+    check_may_stop(server, args)
     confirm_restore(args, server.title)
     say("Checking the backup ...")
 
     def edit():
         kept = restore()
         say(f"Restored {args.name}." + (f" The state before is in the backup {kept.name}." if kept else ""))
+        # They were meant for the state before, and the server should now be as it was.
+        for dropped in server.pending.cancel():
+            say(f"Cancelled the pending change: {dropped}")
     with Unattended(), server.backups.opened(args.name) as restore:
-        change(server, args, edit)
+        change(server, args, edit, pending="cancelled")
 
 
 def do_delete_backups(server, args):
@@ -610,6 +778,7 @@ def do_edit_server(args):
 
 def do_forget_server(args):
     text = profile.forget(args.name)
+    profile.drop_pending(args.name)
     say(f"{args.name} is off the list. Its files stay where they are. The description was:\n{text.rstrip()}")
 
 
@@ -655,7 +824,9 @@ def run_remote(remote, args, argv):
             if not found:
                 raise Problem(f"No mods in {name}.")
             mods += found
-        return remote.send_mods(mods, ["mods", "install", "--packed", *(["-r"] if args.restart else [])])
+        options = [*(["-r"] if args.restart else []), *(["--pending"] if args.pending else []),
+                   *(["--apply-pending"] if args.apply_pending else [])]
+        return ask_here(lambda *yes: remote.send_mods(mods, ["mods", "install", "--packed", *options, *yes]))
     if args.action is do_get_file and args.target != "-":
         def write(out):
             nonlocal code
@@ -698,10 +869,21 @@ def run_remote(remote, args, argv):
     # These may ask for a password.
     asks = args.action in (do_start, do_restart) or getattr(args, "restart", False) or \
         (args.action is do_set and args.value is None)
-    code = remote.run(argv, terminal=asks and sys.stdin.isatty() and sys.stdout.isatty())
+    code = ask_here(lambda *yes: remote.run([*argv[:2], *yes, *argv[2:]],
+                                            terminal=asks and sys.stdin.isatty() and sys.stdout.isatty()))
     if code == 2:
         warn(f"the other machine did not understand this. Its pz-server may be older: "
              f"pz-server hosts install {remote.title}")
+    return code
+
+
+def ask_here(send):
+    """Runs send(). If the other machine wants a yes and could not ask, asks here and runs
+    send("--apply-pending")."""
+    code = send()
+    if code == NEEDS_YES and sys.stdin.isatty():
+        ask_pending()
+        code = send("--apply-pending")
     return code
 
 
@@ -732,6 +914,7 @@ def serve(args):
     if not argv:
         raise Problem("This key only runs pz-server commands" + (" that read." if args.read_only else "."))
     wanted = parser().parse_args(argv)
+    check_options(wanted)
     if getattr(wanted, "show_secrets", False) or getattr(wanted, "with_secrets", False):
         raise Problem("This key may only read, and without secrets." if args.read_only
                       else "This key may not see secrets.")
@@ -775,8 +958,14 @@ def check_no_passwords(args, wanted):
         if is_secret(wanted.name):
             raise Problem("This key may not set passwords and tokens.")
     elif not wanted.read_only and wanted.action not in (
-            do_start, do_stop, do_restart, do_change_mods, do_install_mods, do_export, do_create_backup):
+            do_start, do_stop_command, do_restart, do_change_mods, do_install_mods, do_export, do_create_backup,
+            do_cancel_pending, do_apply_pending):
         raise Problem("This key may not do this, because it could reveal or change passwords.")
+
+
+def check_options(args):
+    if getattr(args, "pending", False) and args.apply_pending:
+        raise Problem("--pending lets the change wait, and --apply-pending makes the waiting ones now. Use one of them.")
 
 
 def positive(text):
@@ -793,19 +982,26 @@ def parser():
     top.add_argument("-s", "--server", metavar="NAME", help="which server; not needed if there is only one")
     groups = top.add_subparsers(dest="group", required=True, metavar="COMMAND")
 
-    def add(where, name, action, text, restart=False, read_only=False):
+    def add(where, name, action, text, restart=False, read_only=False, pending=False):
         command = where.add_parser(name, help=text, description=text[0].upper() + text[1:] + ".")
         command.set_defaults(action=action, read_only=read_only)
         if restart:
-            command.add_argument("-r", "--restart", action="store_true",
-                                 help="stop the server if needed, and start it afterwards")
+            when = command.add_mutually_exclusive_group()
+            when.add_argument("-r", "--restart", action="store_true",
+                              help="stop the server if needed, and start it afterwards")
+        if pending:  # always with restart
+            when.add_argument("-p", "--pending", action="store_true",
+                              help="make the change later, when the server restarts")
+            command.add_argument("--apply-pending", action="store_true",
+                                 help="with the server stopped: make the pending changes first, without asking")
         return command
 
     add(groups, "status", do_status, "show whether the server runs", read_only=True)
     add(groups, "start", do_start, "start the server")
-    for name, action, text in (("stop", do_stop, "save and stop the server"),
-                               ("restart", do_restart, "stop and start the server")):
-        add(groups, name, action, text).add_argument(
+    stop = add(groups, "stop", do_stop_command, "save and stop the server")
+    stop.add_argument("--apply-pending", action="store_true", help="then make the pending changes")
+    for command in (stop, add(groups, "restart", do_restart, "stop and start the server")):
+        command.add_argument(
             "--force", action="store_true", help="end it if it does not stop by itself; unsaved changes are lost")
     add(groups, "send", do_send, "send a console command").add_argument("text", nargs="+")
     log = add(groups, "log", do_log, "show the server's log", read_only=True)
@@ -819,26 +1015,37 @@ def parser():
         get = add(commands, "get", do_get, "show one setting", read_only=True)
         get.add_argument("name")
         get.add_argument("--show-secrets", action="store_true", help="show a password or token")
-        change_one = add(commands, "set", do_set, "change one setting", restart=True)
+        change_one = add(commands, "set", do_set, "change one setting", restart=True, pending=True)
         change_one.add_argument("name")
         change_one.add_argument("value", nargs="?", help="asked for if left out, which keeps passwords off the screen")
 
     mods = groups.add_parser("mods", help="mods").add_subparsers(dest="command", required=True, metavar="COMMAND")
     add(mods, "list", do_list_mods, "show the mods", read_only=True)
-    add_item = add(mods, "add", do_change_mods, "add a mod from the Workshop; the server downloads it", restart=True)
+    add_item = add(mods, "add", do_change_mods, "add a mod from the Workshop; the server downloads it", restart=True,
+                   pending=True)
     add_item.add_argument("item", metavar="WORKSHOP_ID")
     add_item.add_argument("names", nargs="*", metavar="MOD_ID",
                           help="needed if the item holds several mods or is not public")
-    install = add(mods, "install", do_install_mods, "copy mods from folders to the server and enable them", restart=True)
+    install = add(mods, "install", do_install_mods, "copy mods from folders to the server and enable them", restart=True,
+                  pending=True)
     install.add_argument("names", nargs="*", metavar="FOLDER")
     install.add_argument("--packed", action="store_true", help=argparse.SUPPRESS)  # they come in over SSH
     for name, text in (("enable", "enable mods that are already on the server"),
                        ("disable", "disable mods, but keep them on the server"),
                        ("remove", "disable mods and delete local ones from the server")):
-        add(mods, name, do_change_mods, text, restart=True).add_argument(
+        add(mods, name, do_change_mods, text, restart=True, pending=True).add_argument(
             "names", nargs="+", metavar="ID", help="Workshop ID or Mod ID")
-    add(mods, "order", do_change_mods, "load these mods first, in this order", restart=True).add_argument(
+    add(mods, "order", do_change_mods, "load these mods first, in this order", restart=True, pending=True).add_argument(
         "names", nargs="+", metavar="MOD_ID")
+
+    pending = groups.add_parser("pending", help="changes that wait for the next restart").add_subparsers(
+        dest="command", required=True, metavar="COMMAND")
+    add(pending, "list", do_list_pending, "show the pending changes", read_only=True)
+    cancel = add(pending, "cancel", do_cancel_pending, "drop pending changes")
+    cancel.add_argument("numbers", nargs="*", type=positive, metavar="NUMBER", help="from \"pending list\"")
+    cancel.add_argument("--all", action="store_true", help="drop all of them")
+    add(pending, "apply", do_apply_pending,
+        "make the pending changes now, with the server stopped; for programs that start the server themselves")
 
     files = groups.add_parser("files", help="the server's files").add_subparsers(
         dest="command", required=True, metavar="COMMAND")
@@ -916,6 +1123,7 @@ def run(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     args = parser().parse_args(argv)
     try:
+        check_options(args)
         if args.group in ("hosts", "servers") and args.server:
             raise Problem(f"\"{args.group}\" is for this machine. Leave out -s, and name the server at the end.")
         if args.group == "hosts":
@@ -933,6 +1141,9 @@ def run(argv=None):
             if isinstance(server, Remote):
                 sys.exit(run_remote(server, args, argv))
             args.action(server, args)
+    except NeedsYes as problem:
+        say(f"pz-server: {problem}", sys.stderr)
+        sys.exit(NEEDS_YES)
     except Problem as problem:
         sys.exit(f"pz-server: {problem}")
     except KeyboardInterrupt:

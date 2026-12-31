@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""Builds dist/pz-server: the whole tool as one file that Python runs directly."""
+"""Builds dist/pz-server, or the file that is named: the whole tool as one file that Python runs directly."""
 import os
 import shutil
+import sys
 import tempfile
 import zipapp
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-TARGET = HERE / "dist" / "pz-server"
+TARGET = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else HERE / "dist" / "pz-server"
 
 with tempfile.TemporaryDirectory() as temp:
     shutil.copytree(HERE / "pzserver", Path(temp) / "pzserver", ignore=shutil.ignore_patterns("__pycache__"))

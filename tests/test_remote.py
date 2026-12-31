@@ -1,7 +1,9 @@
 import os
+import pty
 import subprocess
 import sys
 import tarfile
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -15,6 +17,7 @@ SSH = '''#!/bin/sh
 [ "$1" = -- ] && shift
 host=$1; shift
 [ "$host" = down ] && exit 255
+[ -n "$NO_TERMINAL" ] && [ -t 0 ] && exec < /dev/null
 export HOME="$REMOTE_HOME"; unset XDG_CONFIG_HOME
 if [ "$host" = reader ]; then
     SSH_ORIGINAL_COMMAND="$*" exec "$HOME/.local/bin/pz-server" serve --read-only
@@ -38,7 +41,10 @@ exec sh -c "$*"
 class RemoteTest(FolderTest):
     @classmethod
     def setUpClass(cls):
-        subprocess.run([sys.executable, ROOT / "build.py"], check=True, stdout=subprocess.DEVNULL)
+        folder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(folder.cleanup)
+        cls.built = Path(folder.name) / "pz-server"  # dist/ may be in use
+        subprocess.run([sys.executable, ROOT / "build.py", cls.built], check=True, stdout=subprocess.DEVNULL)
 
     def setUp(self):
         super().setUp()
@@ -55,7 +61,7 @@ class RemoteTest(FolderTest):
         self.addCleanup(lambda: subprocess.run(["pkill", "-KILL", "-f", f"cachedir={self.data}"]))
 
     def tool(self, server, *args, code=0, cwd=None):
-        done = subprocess.run([sys.executable, ROOT / "dist/pz-server", *(["-s", server] if server else []), *args],
+        done = subprocess.run([sys.executable, self.built, *(["-s", server] if server else []), *args],
                               stdin=subprocess.DEVNULL, capture_output=True, text=True, cwd=cwd or self.folder)
         self.assertEqual(done.returncode, code, done.stdout + done.stderr)
         return done.stdout + done.stderr
@@ -221,6 +227,60 @@ class RemoteTest(FolderTest):
                                   env={**os.environ, "HOME": str(self.there), "SSH_ORIGINAL_COMMAND": "x status"})
             self.assertNotEqual(done.returncode, 0)
 
+    def test_pending(self):
+        self.install()
+        write(self.data / "db/servertest.db", "s3cret\n")
+        self.tool("main", "start")
+        mod = str(make_mod(self.folder / "M", "M"))
+        self.assertIn("may only read", self.tool("reader", "config", "set", "MaxPlayers", "9", "-p", code=1))
+        self.assertIn("Pending changes: 1", self.tool("middle", "mods", "install", "--pending", mod))
+        self.assertIn("may not set", self.tool("middle", "config", "set", "Password", "x", "--pending", code=1))
+        self.assertIn("Pending changes: 2", self.tool("writer", "config", "set", "Password", "sesame", "--pending"))
+        self.tool("writer", "config", "set", "MaxPlayers", "9", "--pending")
+        for key in ("reader", "middle", "main"):
+            out = self.tool(key, "pending", "list")
+            self.assertIn("mods install M\n", out)
+            self.assertNotIn("sesame", out)
+        self.assertIn("may only read", self.tool("reader", "pending", "cancel", "--all", code=1))
+        self.assertIn("Cancelled", self.tool("middle", "pending", "cancel", "3"))
+        self.assertIn("Made the pending change: mods install M", self.tool("middle", "restart"))
+        self.assertIn("local        M", self.tool("main", "mods", "list"))
+        self.assertIn("MaxPlayers=32", self.ini.read_text())
+        self.assertIn("Password=sesame", self.ini.read_text())
+        self.tool("main", "stop")
+        self.tool("middle", "config", "set", "MaxPlayers", "9", "--pending")
+        two = str(make_mod(self.folder / "Two", "Two"))
+        for key in ("middle", "writer", "main"):
+            for args in (("config", "set", "PVP", "true"), ("mods", "install", two)):
+                out = self.tool(key, *args, code=3)
+                self.assertIn("  1  config set MaxPlayers 9\n", out)
+                self.assertIn("Use --apply-pending", out)
+        self.assertIn("PVP=false", self.ini.read_text())
+        self.assertIn("Nothing was changed. To drop", self.typed("n", "middle", "config", "set", "PVP", "true", code=1))
+        self.assertIn("PVP=false", self.ini.read_text())
+        self.assertIn("PVP: false -> true", self.typed("y", "middle", "config", "set", "PVP", "true"))
+        self.assertIn("MaxPlayers=9", self.ini.read_text())
+        self.tool("middle", "config", "set", "MaxPlayers", "10", "--pending")
+        self.assertIn("Copied Two", self.typed("y", "middle", "mods", "install", two))
+        self.tool("middle", "config", "set", "MaxPlayers", "11", "--pending")
+        self.assertIn("Copied Two", self.tool("middle", "mods", "install", two, "--apply-pending"))
+        self.assertIn("MaxPlayers=11", self.ini.read_text())
+        self.tool("middle", "start")
+        self.tool("middle", "config", "set", "MaxPlayers", "12", "--pending")
+        self.assertIn("may only read", self.tool("reader", "stop", "--apply-pending", code=1))
+        self.assertIn("Made the pending", self.tool("middle", "stop", "--apply-pending"))
+        self.assertIn("MaxPlayers=12", self.ini.read_text())
+
+    def typed(self, answer, server, *args, code=0):
+        """Like tool(), in a terminal. As with a restricted key, the other machine has none."""
+        main, end = pty.openpty()
+        with open(main, "wb", buffering=0) as keys, open(end, "rb") as terminal:
+            keys.write(f"{answer}\n".encode())
+            done = subprocess.run([sys.executable, self.built, "-s", server, *args], stdin=terminal,
+                                  capture_output=True, text=True, env={**os.environ, "NO_TERMINAL": "1"})
+        self.assertEqual(done.returncode, code, done.stdout + done.stderr)
+        return done.stdout + done.stderr
+
     def test_backups(self):
         self.install()
         world = write(self.data / "Saves/Multiplayer/servertest/x.bin", "old")
@@ -258,7 +318,7 @@ class RemoteTest(FolderTest):
     def test_follow_ends_with_the_connection(self):
         write(self.data / "pz-server/server.log", "one\n")
         environment = {**os.environ, "HOME": str(self.there)}
-        child = subprocess.Popen([sys.executable, ROOT / "dist/pz-server", "log", "-f"], env=environment,
+        child = subprocess.Popen([sys.executable, self.built, "log", "-f"], env=environment,
                                  stdout=subprocess.PIPE)
         self.addCleanup(child.kill)
         self.assertEqual(child.stdout.readline(), b"one\n")

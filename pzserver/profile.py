@@ -2,6 +2,7 @@
 import json
 import os
 import re
+import shutil
 import time
 import tomllib
 from pathlib import Path
@@ -9,6 +10,7 @@ from pathlib import Path
 from .backup import Backups, players_in
 from .container import Container
 from .errors import Problem
+from .pending import Pending
 from .process import STARTED, Process
 from .rcon import send_command
 from .remote import Remote
@@ -43,6 +45,10 @@ def config_folder():
 
 def state_folder():
     return Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "pz-server"
+
+
+def pending_folder(name):
+    return state_folder() / "pending" / name
 
 
 def names():
@@ -163,6 +169,11 @@ def forget(name):
     return text
 
 
+def drop_pending(name):
+    """So that another server with this name does not get them."""
+    shutil.rmtree(pending_folder(name), ignore_errors=True)
+
+
 class Profile:
     def __init__(self, title, values):
         check_keys(values, KEYS)
@@ -213,6 +224,10 @@ class Profile:
     @property
     def backups(self):
         return Backups(self.server, self.backups_path)
+
+    @property
+    def pending(self):
+        return Pending(self.server, pending_folder(self.title))
 
     def _wait_reply(self, line, find, seconds):
         """Sends a command and waits until find(reply and new log) gives something. None if it takes too long."""

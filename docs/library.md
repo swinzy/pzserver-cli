@@ -47,6 +47,15 @@ print(control.read_log())
 
 `SystemdUnit(unit, user=True)` and `Container(name, engine=None, save=None, quit=None)` have `is_running()`, `state()`, `start()` and `stop()`. They return at once from `start()`; to wait until players can join, make a `StartWatch(control, server.console_log_path)` before `start()` and call its `wait(timeout)` after it. `save` is called before the container stops; if it raises `Problem`, the container goes on running unless `force=True`. It has to return only when the world is written. `quit` is called after it and tells the game to end, because in some images the stop signal does not reach the game.
 
+## `Pending(server, folder)`
+Changes that wait until the server is stopped. `folder` is for this server alone, and outside its data folder.
+
+- `add(Change("config", "set", ("MaxPlayers",), "8"))` checks a change and keeps it. The groups are `config`, `sandbox` and `mods`, the commands those of the command line. `Change("mods", "add", ids, item="123")` is for the Workshop; `add(Change("mods", "install"), folders)` copies the mods.
+- `apply()` makes the changes, with the server stopped, and returns them. Those with an `error` could not be made and go on waiting.
+- `list()`, `cancel(*numbers)` (all without numbers). `with pending.trial() as server:` gives a copy of the settings with the changes made.
+
+`SystemdUnit.is_running()` is `False` in an `ExecStartPre` of the same unit, so that `apply()` works there.
+
 ## `Backups(server, folder)`
 `folder` is for this server alone, and outside its data and program folders.
 

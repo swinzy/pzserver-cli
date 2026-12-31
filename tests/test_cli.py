@@ -1,3 +1,4 @@
+import argparse
 import contextlib
 import io
 import socket
@@ -46,6 +47,16 @@ class CliTest(FolderTest):
         self.assertIn("Zombies = 1  (High)", self.run_cli("sandbox", "list", "zom"))
         self.assertIn("1 -> 2", self.run_cli("sandbox", "set", "Zombies", "2"))
         self.assertIn("one of these: 1 (High), 2 (Low)", self.run_cli("sandbox", "set", "Zombies", "3"))
+
+    def test_help(self):
+        def check(parser):
+            self.assertIn("usage: ", parser.format_help())
+            for action in parser._actions:
+                if isinstance(action, argparse._SubParsersAction):
+                    for name, command in action.choices.items():
+                        with self.subTest(command=command.prog):
+                            check(command)
+        check(cli.parser())
 
     def test_restart(self):
         self.assertIn("Players can join", self.run_cli("start"))

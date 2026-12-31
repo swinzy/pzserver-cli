@@ -74,20 +74,25 @@ A server on another machine: see [docs/ssh.md](docs/ssh.md).
 pz-server [-s SERVER] COMMAND
 
 status
-start | stop | restart
+start | restart
+stop [--apply-pending]
 send <console command>
 log [-n LINES] [-f]
 
-config  list [WORD] | get NAME | set NAME [VALUE] [-r]
-sandbox list [WORD] | get NAME | set NAME [VALUE] [-r]
+config  list [WORD] | get NAME | set NAME [VALUE] [-r | -p]
+sandbox list [WORD] | get NAME | set NAME [VALUE] [-r | -p]
 
 mods list
-mods add WORKSHOP_ID [MOD_ID ...] [-r]
-mods install FOLDER ... [-r]
-mods enable ID ... [-r]
-mods disable ID ... [-r]
-mods remove ID ... [-r]
-mods order MOD_ID ... [-r]
+mods add WORKSHOP_ID [MOD_ID ...] [-r | -p]
+mods install FOLDER ... [-r | -p]
+mods enable ID ... [-r | -p]
+mods disable ID ... [-r | -p]
+mods remove ID ... [-r | -p]
+mods order MOD_ID ... [-r | -p]
+
+pending list
+pending cancel NUMBER ... | --all
+pending apply
 
 files list [PATH] [-R]
 files show PATH [--head LINES | --tail LINES]
@@ -112,7 +117,7 @@ hosts install SERVER
 ```
 
 - `-s` is not needed if there is only one server.
-- **Changes need a stopped server**, because the game writes its settings files when it stops. With `-r` the change is checked first, then the server is stopped, changed, and always started again.
+- **Changes need a stopped server**, because the game writes its settings files when it stops. With `-r` the change is checked first, then the server is stopped, changed, and always started again. With `-p` (`--pending`) it waits for the next restart: see [Pending changes](#pending-changes).
 - Only the lines that change are rewritten. The previous file is kept next to it as `<file>.bak-pz-server`.
 - Sandbox options in groups are named like `ZombieLore.Speed`. Options of a new mod appear after the server has started with it once.
 - `set` without a value asks for it, so that a password is neither shown nor kept in the shell's history. Passwords and tokens are hidden in all output; `get --show-secrets` shows one.
@@ -127,6 +132,35 @@ hosts install SERVER
 - `status` also shows how many players are online, if the server answers.
 - `start` and `restart` return once players can join, or with a warning after 10 minutes. The server then goes on starting.
 - `stop --force` ends a server that does not react, or stops a container whose world cannot be saved. What was not saved is lost.
+
+## Pending changes
+With `-p` or `--pending`, a change to settings, sandbox options or mods can be made while people play. It waits, and is made when the server restarts:
+```bash
+pz-server mods add 1234567890 --pending
+pz-server status      # also shows what waits
+pz-server restart     # or any command with -r, or stop and start
+```
+
+- A change is checked when you give it, on top of those that wait already, and again when it is made. The changes are made in order, after the game has stopped and before it starts.
+- If one cannot be made, the server starts without it. It goes on waiting, and `status` and `pending list` say why. `pending cancel` drops it.
+- `mods install --pending` copies the mods at once, so later edits in your folder do not count.
+- A change with `-r` makes the waiting ones first, and lists them before the server stops.
+- A change on a stopped server, without `-p` or `-r`, also has to make the waiting ones first, and they cannot be cancelled any more after that. So it lists them and asks. In scripts it changes nothing and ends with exit code 3, unless you add `--apply-pending`.
+- `stop --apply-pending` makes them as soon as the server has stopped, and leaves it stopped. After that nothing waits, so later changes do not ask. A plain `stop` leaves them waiting.
+- `backups create -r` and `export -r` pack the server as it was, and the changes are made after that. `backups restore` cancels them, so that the server is as it was in the backup.
+- `servers forget` and `servers delete` cancel them too.
+
+### Restarts without pz-server
+The game does not know of pending changes. If something else restarts the server, they wait for the next start or restart with `pz-server`, unless whatever starts it runs `pz-server pending apply` first.
+
+**systemd can do that.** Add this to the unit, for Quadlet to the `.container` file:
+```ini
+[Service]
+ExecStartPre=-%h/.local/bin/pz-server -s zomboid pending apply
+```
+This covers `systemctl restart`, Cockpit, a restart after a crash or after `quit` in the game, and a reboot. The `-` in front lets the server start even if this fails; what happened is in the unit's journal. It has to run as the user that has the server in its `pz-server` list, so a unit of the system needs `User=`, and the full path instead of `%h`.
+
+**A container without systemd cannot,** for example when Docker restarts it by itself or you use `docker restart`. `pz-server` says so when a change is given.
 
 ## Exports
 `export` packs the settings, or the parts that you name, into one `.tar.gz` that only you can read.

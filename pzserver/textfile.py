@@ -3,6 +3,7 @@ import os
 import re
 import shutil
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 
 from .errors import Problem
@@ -64,6 +65,18 @@ def write_text(path, text, backup=True):
     except OSError as error:
         raise Problem(f"Cannot write {path}: {error.strerror}") from None
     return copy if backup else None
+
+
+@contextmanager
+def copy_for_backup(*paths):
+    """Several changes in here leave the files as they were before the first one as the backups."""
+    old = {path: path.read_bytes() for path in (path.resolve() for path in paths) if path.exists()}
+    try:
+        yield
+    finally:
+        for path, data in old.items():
+            if path.exists() and path.read_bytes() != data:
+                _put(data, path.with_name(path.name + BACKUP_SUFFIX), path)
 
 
 def line_end(text):

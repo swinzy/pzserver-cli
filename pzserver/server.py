@@ -100,7 +100,8 @@ class Server:
 
     # Changes to the lists. The plan_ methods change nothing, so mistakes show before the server is stopped.
 
-    def plan_workshop(self, mod_list, item, ids=()):
+    def workshop_ids(self, item, ids=()):
+        """The Mod IDs to enable for this Workshop item. Asks Steam if they are neither given nor on the disk."""
         if not (item.isascii() and item.isdecimal()):
             raise Problem(f"Not a Workshop ID: {item}")
         ids = [name.lstrip("\\") for name in ids]
@@ -113,6 +114,10 @@ class Server:
         elif inside and set(ids) - set(inside):
             raise Problem(f"Workshop item {item} has no mod {', '.join(sorted(set(ids) - set(inside)))}. "
                           f"It has: {', '.join(inside)}.")
+        return ids
+
+    def plan_workshop(self, mod_list, item, ids=()):
+        ids = self.workshop_ids(item, ids)
         return ModList(tuple(dict.fromkeys((*mod_list.mods, *ids))), tuple(dict.fromkeys((*mod_list.items, item))))
 
     def plan_local(self, mod_list, *folders):

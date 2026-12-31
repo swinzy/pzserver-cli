@@ -28,6 +28,8 @@ What comes after `serve` says what the key may do:
 | `status`, `log`, `files`; showing settings, mods and the list of backups | yes | yes | yes |
 | Change settings and sandbox options | no | yes, except passwords and tokens | yes |
 | Add, install, enable, disable, remove and order mods | no | yes | yes |
+| Show pending changes | yes | yes | yes |
+| Make changes `--pending`, cancel or apply them | no | yes, except passwords and tokens | yes |
 | `start`, `stop`, `restart` | no | yes | yes |
 | `export` without passwords, `backups create` | no | yes | yes |
 | Console commands (`send`) | no | only `players`, `save` and `servermsg` | all |
