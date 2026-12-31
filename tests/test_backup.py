@@ -118,7 +118,7 @@ class BackupTest(helpers.ProfileTest):
                     connection.commit()
                     helpers.write(self.save / "map/1/2.bin", "x" * (number % 5000))
                     number += 1
-                    time.sleep(0.005)
+                    time.sleep(0.05)
             connection.close()
         thread = threading.Thread(target=play)
         thread.start()
