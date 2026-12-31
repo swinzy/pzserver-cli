@@ -10,8 +10,10 @@ from pathlib import Path
 
 from . import __version__
 from .errors import Problem
+from .single import write_single_file
 
 COMMAND = "~/.local/bin/pz-server"
+PACKAGED = "/usr/bin/pz-server"  # from a package, such as an RPM
 CONNECTION_FAILED, NOT_FOUND = 255, 127
 
 
@@ -35,7 +37,8 @@ class Remote:
             raise Problem(f"The SSH connection to {self.address} failed.")
         if code == NOT_FOUND:
             raise Problem(f"{self.command} is not on {self.address}. Copy it there with: "
-                          f"pz-server hosts install {self.title}")
+                          f"pz-server hosts install {self.title}. If it is installed there from a package, use: "
+                          f"pz-server servers edit {self.title} command {PACKAGED}")
 
     def run(self, argv, terminal=False, **options):
         """Runs pz-server there with these arguments. Returns its exit code."""
@@ -54,33 +57,30 @@ class Remote:
             return self.run(argv, stdin=pack)
 
     def look(self):
-        """(Python version, pz-server version or None) of the other machine."""
+        """(Python version, version of pz-server or None, version of the packaged one or None) of the other machine."""
         done = self._ssh("python3 -c 'import sys; print(\"%d.%d\" % sys.version_info[:2])'; "
-                         f"{self.command} --version 2>/dev/null; true", stdout=subprocess.PIPE, text=True)
+                         f"echo \"own $({self.command} --version 2>/dev/null)\"; "
+                         f"echo \"packaged $({PACKAGED} --version 2>/dev/null)\"",
+                         stdout=subprocess.PIPE, text=True)
         self._check(done.returncode)
-        lines = done.stdout.split("\n")
-        if not re.fullmatch(r"\d+\.\d+", lines[0]):
+        python = re.match(r"(\d+\.\d+)\n", done.stdout)
+        if not python:
             raise Problem(f"There is no python3 on {self.address}.")
-        return lines[0], lines[1].removeprefix("pz-server ") or None
+        found = dict(re.findall(r"^(own|packaged) pz-server (\S+)$", done.stdout, re.MULTILINE))
+        return python[1], found.get("own"), found.get("packaged")
 
     def install(self):
         folder = os.path.dirname(self.command) or "."
         new = f"{self.command}.new"
-        with open(own_file(), "rb") as file:
+        with tempfile.TemporaryFile() as file:
+            write_single_file(file)
+            file.seek(0)
             done = self._ssh(f"umask 022 && mkdir -p {folder} && cat > {new} && chmod 755 {new} && "
                              f"mv {new} {self.command} && {self.command} --version",
                              stdin=file, stdout=subprocess.PIPE, text=True)
         self._check(done.returncode)
         if done.returncode or done.stdout.strip() != f"pz-server {__version__}":
             raise Problem(f"The copy on {self.address} does not work. {done.stdout.strip()}".strip())
-
-
-def own_file():
-    """The single file that this program runs from."""
-    path = Path(__file__).resolve().parents[1]
-    if not path.is_file():
-        raise Problem("This is the source code. Run build.py, and use dist/pz-server for this.")
-    return path
 
 
 def unpack_mods(folder):

@@ -7,7 +7,7 @@ Manages Project Zomboid (Build 42) dedicated servers from the command line: star
 This is an unofficial tool. It is not affiliated with or endorsed by The Indie Stone, the makers of Project Zomboid.
 
 ## Install
-It needs Python 3.11 or later and nothing else.
+It needs Python 3.11 or later and nothing else. For packages, and for changing from one to the other, see [docs/install.md](docs/install.md).
 
 ```bash
 python3 build.py

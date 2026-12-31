@@ -2,6 +2,22 @@
 
 The command line is a thin layer over this package. It uses only Python's standard library, never prints, asks or exits, and raises `Problem` with a message for the user.
 
+## Where it is, and what stays the same
+The RPM has it in `/usr/share/pz-server`; put that folder into `sys.path` or `PYTHONPATH`. It works with every Python from 3.11 on, also in a container that has another version than the host.
+
+**The library** is what `pzserver` itself exports (`pzserver.__all__`) with its public methods and attributes, those without a leading `_`, and `pzserver.__version__`. Everything else, such as `pzserver.cli` and `pzserver.profile`, may change at any time.
+
+Version numbers tell when the library breaks. `pzserver.__version__` is the version of the package:
+
+- While it begins with `0.`: only a new middle number (`0.2.x` to `0.3.0`) may remove or change something. A new last number (`0.2.1`) only adds and repairs.
+- From `1.0` on: only a new first number may.
+
+So a program that needs 0.2.0 asks for "at least 0.2.0, below 0.3", in an RPM:
+```spec
+Requires: (pz-server >= 0.2.0 with pz-server < 0.3)
+```
+What breaks is listed in the release notes. Commands and options of `pz-server` follow the same rule; the wording of messages does not.
+
 ```python
 from pzserver import Process, Server
 
@@ -31,6 +47,7 @@ print(control.read_log())
 - Paths: `ini_path`, `sandbox_path`, `saves_path`, `db_path`, `logs_path`, `console_log_path`, `mods_path`.
 - `ini()` and `sandbox()` give the files. With a `control`, saving raises `Problem` while the server runs.
 - `mods()`, `set_mods(ids)` (load order), `add_workshop(item, ids=())`, `add_local(folder)`, `copy_local(mod)`, `enable(*names)` (mods already on the server), `disable(*names)` (keeps files and Workshop items), `remove(*names)` (also deletes local copies), `delete_local(mod_id)`, `missing_requirements()`.
+- `local_mods()` gives the mods in the server's mods folder, and `item_mods(item)` those of a downloaded Workshop item, as `Mod`.
 - `plan_workshop`, `plan_local`, `plan_enable`, `plan_disable`, `plan_remove` and `plan_order` work out a new `ModList` without changing anything; `save_mod_list(new, expected=old)` writes it.
 
 ## `read_mod(folder, game_version=None)` and `find_mods(folder, game_version=None)`
@@ -42,6 +59,7 @@ print(control.read_log())
 - `stop(timeout, force=False)` returns `"quit"`, `"SIGTERM"`, `"SIGKILL"`, or `None` if it did not run. `kill()` ends it like a crash.
 - `pid()`, `is_running()`, `send(line)`, `read_log()`, `log_path`, `previous_log_path`.
 - This package never writes to `program`, but the game downloads Workshop items into it. Servers that share one and use the Workshop need `own_workshop=True`: they disturb each other's downloads otherwise.
+- `java_args`, `classpath` and `main_class` are also attributes, which can be changed before the start.
 - `pass_fds`: set it before the start to let the server inherit open file descriptors. A lock (`flock`) on such a file is held until the server ends, even after the caller has exited.
 - The admin password is typed into the console and never becomes an argument.
 
@@ -55,6 +73,9 @@ Changes that wait until the server is stopped. `folder` is for this server alone
 - `list()`, `cancel(*numbers)` (all without numbers). `with pending.trial() as server:` gives a copy of the settings with the changes made.
 
 `SystemdUnit.is_running()` is `False` in an `ExecStartPre` of the same unit, so that `apply()` works there.
+
+## Secrets
+`is_secret(name)` tells whether a setting holds a password, a token or the like. `redact(text)` hides their values in settings and log lines.
 
 ## `Backups(server, folder)`
 `folder` is for this server alone, and outside its data and program folders.

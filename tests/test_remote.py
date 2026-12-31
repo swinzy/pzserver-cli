@@ -5,6 +5,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 
 from helpers import FolderTest, make_mod, write
@@ -34,7 +35,8 @@ fi
 if [ "$host" = fetcher ]; then
     SSH_ORIGINAL_COMMAND="$*" exec "$HOME/.local/bin/pz-server" serve --read-only --allow-backup-download
 fi
-exec sh -c "$*"
+# Not a package that this machine really has.
+exec sh -c "$(printf %s "$*" | sed "s#/usr/bin/pz-server#$HOME/usr/bin/pz-server#g")"
 '''
 
 
@@ -75,6 +77,30 @@ class RemoteTest(FolderTest):
         self.assertIn("Use --yes", self.tool(None, "hosts", "install", "main", code=1))
         self.assertIn("has no pz-server", self.install())
         self.assertIn(f"has pz-server {__version__}", self.install())
+        self.assertIn("zomboid: stopped", self.tool("main", "status"))
+
+    def test_packaged(self):
+        self.install()
+        package = self.there / "usr/bin/pz-server"
+        package.parent.mkdir(parents=True)
+        (self.there / ".local/bin/pz-server").rename(package)
+        self.assertIn("servers edit main command /usr/bin/pz-server", self.tool("main", "status", code=1))
+        out = self.tool(None, "hosts", "install", "main", "--yes", code=1)
+        self.assertIn(f"has pz-server {__version__} from a package", out)
+        self.assertIn("servers edit main command /usr/bin/pz-server", out)
+        self.assertFalse((self.there / ".local/bin/pz-server").exists())
+        self.tool(None, "servers", "edit", "main", "command", "/usr/bin/pz-server")
+        self.assertIn("zomboid: stopped", self.tool("main", "status"))
+        self.assertNotIn("servers edit", self.tool(None, "hosts", "install", "main", "--yes", code=1))
+
+    def test_install_from_a_folder(self):
+        """As from a package: there is no single file to copy, so it is made."""
+        done = subprocess.run([sys.executable, "-m", "pzserver", "hosts", "install", "main", "--yes"],
+                              capture_output=True, text=True, cwd=self.folder,
+                              env={**os.environ, "PYTHONPATH": str(ROOT)})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        with zipfile.ZipFile(self.there / ".local/bin/pz-server") as archive:
+            self.assertIn("MIT License", archive.read("LICENSE").decode())
         self.assertIn("zomboid: stopped", self.tool("main", "status"))
 
     def test_use(self):

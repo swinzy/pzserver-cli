@@ -20,7 +20,7 @@ from .errors import Problem, StartTimeout
 from .export import PARTS, needs_stopped, write_export
 from .mods import find_mods
 from .pending import Change
-from .remote import Remote, unpack_mods
+from .remote import PACKAGED, Remote, unpack_mods
 from .secret import HIDDEN, is_secret, redact
 from .startup import StartWatch
 from .textfile import check_writable
@@ -891,9 +891,13 @@ def do_install_host(args):
     remote = profile.load(args.name)
     if not isinstance(remote, Remote):
         raise Problem(f"{args.name} is on this machine.")
-    python, version = remote.look()
+    python, version, packaged = remote.look()
     if tuple(map(int, python.split("."))) < (3, 11):
         raise Problem(f"{remote.address} has Python {python}; pz-server needs 3.11 or later.")
+    if packaged:  # a copy next to it would stay behind when the package is updated
+        use = "" if remote.command == PACKAGED else f" To use it: pz-server servers edit {args.name} command {PACKAGED}"
+        raise Problem(f"{remote.address} has pz-server {packaged} from a package. Update it there with the package "
+                      f"manager, such as dnf.{use}")
     say(f"{remote.address} has {'pz-server ' + version if version else 'no pz-server'}.")
     if not args.yes:
         if not sys.stdin.isatty():
