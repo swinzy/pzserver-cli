@@ -33,7 +33,7 @@ class WaitingTest(ProfileTest):
             self.assertLess(time.monotonic(), deadline, self.server.waiting.log())
             self.assertFalse(wait.lost, self.server.waiting.log())
             time.sleep(0.1)
-        return self.run_cli("status")
+        return self.run_cli("status", "--full")
 
     def assert_goes_on(self, seconds=3):
         time.sleep(seconds)
@@ -55,6 +55,7 @@ class WaitingTest(ProfileTest):
         self.assertIn("Players can join.", out)
         self.assertIn("s: running", out)
         self.assertNotIn("Warning", out)
+        self.assertRegex(self.run_cli("status"), r"\nLast restart when empty: [-\d]+ [\d:]+, with a backup, 1 pending change made\.\n")
         self.assertNotEqual(self.server.control.pid(), self.pid)
         backup, = self.server.backups.list()
         self.assertFalse(backup.live)
@@ -101,6 +102,7 @@ class WaitingTest(ProfileTest):
         out = self.until_done()
         self.assertIn("s: stopped", out)
         self.assertLess(out.index("Backup "), out.index("Made the pending"))
+        self.assertIn("Last stop when empty", self.run_cli("status"))
 
     def test_within(self):
         self.assertIn("at the latest", self.begin("--within", "2s", players="1"))
@@ -111,8 +113,13 @@ class WaitingTest(ProfileTest):
         folder = self.server.backups_path
         folder.parent.mkdir(parents=True)
         folder.write_text("in the way")
-        self.begin("--backup")
-        out = self.until_done()
+        self.begin("--backup", players="1")
+        self.run_cli("config", "set", "MaxPlayers", "8", "--pending")
+        self.players("0")
+        self.assertIn("Made the pending change: config", self.until_done())
+        out = self.run_cli("status")  # with the warning, but without each change
+        self.assertNotIn("Made the pending", out)
+        self.assertIn("  1 pending change made\n", out)
         self.assertIn("no backup was made", out)
         self.assertIn("Players can join.", out)
         self.assertIn("no backup was made", self.run_cli("restart", "--backup"))

@@ -31,6 +31,7 @@ FOLLOW_SECONDS = 0.5
 HARMLESS_COMMANDS = ("players", "save", "servermsg")
 EMPTY_SECONDS = 120  # nobody online for this long counts as empty
 PLAYERS_POLL_SECONDS = 20  # at most
+WARNING, MADE = "Warning: ", "Made the pending change: "
 NEEDS_YES = 3  # exit code: nothing was done, and --apply-pending would do it
 
 
@@ -43,7 +44,7 @@ def say(text, stream=None):
 
 
 def warn(text):
-    say(f"Warning: {text}", sys.stderr)
+    say(f"{WARNING}{text}", sys.stderr)
 
 
 class Unattended:
@@ -222,14 +223,16 @@ def wait_until_empty(server, args, action, work):
     until = None if args.within is None else time.time() + args.within
     run = server.control.run_id()
     server.waiting.enter(waiting.Wait(args.waiter, action, args.empty_for, os.getpid(), time.time(), until, args.backup))
+    done = False
     try:
         if _wait_until_empty(server, args.empty_for, run, until):
             server.waiting.begin()
             work(server, args)
+            done = True
     except Problem as problem:
         warn(problem)
     finally:
-        server.waiting.finish()
+        server.waiting.finish(done and WARNING not in server.waiting.log())
 
 
 def _wait_until_empty(server, empty_for, run, until):
@@ -270,14 +273,22 @@ def wait_text(wait):
     return f"The {name} that waited for an empty server ended at {show_time(wait.ended)}:"
 
 
-def say_wait(server):
+def say_wait(server, full):
+    """In short if all went well, otherwise with the output. full: with all of it."""
     wait = server.waiting.get()
     if wait is None:
         return
+    lines = server.waiting.log().splitlines() if wait.phase != "waiting" else []
+    others = [line for line in lines if not line.startswith(MADE)]
+    made = len(lines) - len(others)
+    made = f"{made} pending change{'' if made == 1 else 's'} made" if made else ""
+    if wait.clean and not full:
+        say(", ".join([f"Last {wait.action} when empty: {show_time(wait.ended)}",
+                       *(["with a backup"] if wait.backup else []), *([made] if made else [])]) + ".")
+        return
     say(wait_text(wait))
-    if wait.phase != "waiting":
-        for line in server.waiting.log().splitlines():
-            say(f"  {line}")
+    for line in lines if full else [*others, *([made] if made else [])]:
+        say(f"  {line}")
 
 
 def do_status(server, args):
@@ -288,7 +299,7 @@ def do_status(server, args):
             players = server.players()
             if players is not None:
                 say(f"players: {players}")
-    say_wait(server)
+    say_wait(server, args.full)
     if server.server.ini_path.exists():
         enabled = server.server.mod_list()
         say(f"mods: {len(enabled.mods)}")
@@ -381,7 +392,7 @@ def apply_pending(server):
         if change.error:
             warn(f"not made, and still pending: {change}: {change.error}")
         else:
-            say(f"Made the pending change: {change}")
+            say(f"{MADE}{change}")
 
 
 @contextlib.contextmanager
@@ -861,8 +872,32 @@ def given_values(args):
             if (text := getattr(args, f"set_{key}", None)) is not None}
 
 
+def pick(name, args):
+    """The server for a command. One that was not named is announced before anything changes."""
+    if name is None:
+        name, source = profile.choose()
+        if source and not args.read_only:
+            say(f"Server: {name} ({source})", sys.stderr)
+    return profile.load(name)
+
+
+def do_default_server(args):
+    if args.clear:
+        if args.name:
+            raise Problem("--clear goes alone.")
+        profile.set_default(None)
+        say("There is no default server.")
+    elif args.name:
+        profile.set_default(args.name)
+        say(f"Commands without -s now go to {args.name}.")
+    else:
+        say(profile.default() or "There is no default server.")
+    if variable := os.environ.get(profile.VARIABLE):
+        warn(f"{profile.VARIABLE} is set to {variable}, and comes before the default.")
+
+
 def do_list_servers(args):
-    rows = []
+    rows, default = [], profile.default()
     for name in profile.names():
         try:
             server = profile.load(name)
@@ -876,7 +911,7 @@ def do_list_servers(args):
         say("No servers. Use: pz-server servers add, or servers create")
     wide = [max((len(row[i]) for row in rows), default=0) for i in (0, 1)]
     for name, state, where in rows:
-        say(f"{name:<{wide[0]}}  {state:<{wide[1]}}  {where}")
+        say(f"{name:<{wide[0]}}  {state:<{wide[1]}}  {where}{'  (default)' if name == default else ''}")
 
 
 def do_add_server(args):
@@ -1066,7 +1101,7 @@ def serve(args):
         raise Problem("This key may only install mods that it sends.")
     if args.server and wanted.server not in (None, args.server):
         raise Problem(f"This key may only use {args.server}.")
-    server = profile.load(args.server or wanted.server)
+    server = pick(args.server or wanted.server, wanted)
     if isinstance(server, Remote):
         raise Problem(f"{server.title} is on another machine.")
     # Never write a file here that the other side names.
@@ -1137,7 +1172,7 @@ def parser():
     top = argparse.ArgumentParser(prog="pz-server", description="Manage Project Zomboid servers.",
                                   allow_abbrev=False)
     top.add_argument("--version", action="version", version=f"pz-server {__version__}")
-    top.add_argument("-s", "--server", metavar="NAME", help="which server; not needed if there is only one")
+    top.add_argument("-s", "--server", metavar="NAME", help="which server; not needed if there is only one or a default")
     groups = top.add_subparsers(dest="group", required=True, metavar="COMMAND")
 
     def add(where, name, action, text, restart=False, read_only=False, pending=False):
@@ -1154,7 +1189,8 @@ def parser():
                                  help="with the server stopped: make the pending changes first, without asking")
         return command
 
-    add(groups, "status", do_status, "show whether the server runs", read_only=True)
+    add(groups, "status", do_status, "show whether the server runs", read_only=True).add_argument(
+        "--full", action="store_true", help="with the whole output of the last restart or stop when empty")
     add(groups, "start", do_start, "start the server")
     stop = add(groups, "stop", do_stop_command, "save and stop the server")
     stop.add_argument("--apply-pending", action="store_true", help="then make the pending changes")
@@ -1253,6 +1289,9 @@ def parser():
     servers = groups.add_parser("servers", help="the list of servers").add_subparsers(
         dest="command", required=True, metavar="COMMAND")
     add(servers, "list", do_list_servers, "show all servers")
+    default = add(servers, "default", do_default_server, "show or choose the server for commands without -s")
+    default.add_argument("name", nargs="?", metavar="SERVER")
+    default.add_argument("--clear", action="store_true", help="have no default")
     known = add(servers, "add", do_add_server, "add an existing server to the list")
     new = add(servers, "create", do_create_server, "make a new server")
     change_server = add(servers, "edit", do_edit_server, "change how a server is described")
@@ -1304,7 +1343,7 @@ def run(argv=None):
                 raise Problem("Name the folders of the mods.")
             if args.group == "export" and set(args.parts) - set(PARTS):
                 raise Problem(f"An export has these parts: {', '.join(PARTS)}")
-            server = profile.load(args.server)
+            server = pick(args.server, args)
             if isinstance(server, Remote):
                 sys.exit(run_remote(server, args, argv))
             args.action(server, args)

@@ -11,6 +11,7 @@ from unittest import mock
 
 from pzserver import cli, profile
 
+os.environ.pop("PZ_SERVER", None)
 SANDBOX = 'SandboxVars = {\n    Zombies = 1,\n    Bot = {\n        ApiKey = "abc",\n        Speed = 2,\n    },\n}\n'
 
 

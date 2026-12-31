@@ -312,7 +312,7 @@ class RemoteTest(FolderTest):
         self.tool("middle", "restart", "--when-empty", "--empty-for", "1s", "--backup")
         write(self.data / "players", "0")
         for _ in range(100):
-            if "ended at" in (out := self.tool("reader", "status")):
+            if "ended at" in (out := self.tool("reader", "status", "--full")):
                 break
         self.assertIn("Made the pending change: config set MaxPlayers 9", out)
         self.assertIn("Players can join.", out)

@@ -15,6 +15,40 @@ class ManageTest(ProfileTest):
     def ini_of(self, name):
         return dict(profile.load(name).server.ini().items())
 
+    def test_default(self):
+        other = self.folder / "other"
+        shutil.copytree(self.data, other)
+        self.add("one")
+        self.assertIn("no default", self.run_cli("servers", "default"))
+        self.assertNotIn("Server:", self.run_cli("config", "set", "MaxPlayers", "8"))
+        self.run_cli("servers", "add", "two", "--program", str(self.program), "--data", str(other))
+        self.assertIn("Choose a server with -s: one, two", self.run_cli("status"))
+        self.assertIn("no server three", self.run_cli("servers", "default", "three"))
+        self.assertIn("now go to two", self.run_cli("servers", "default", "two"))
+        self.assertEqual(self.run_cli("servers", "default"), "two\n")
+        self.assertRegex(self.run_cli("servers", "list"), r"one .*data\ntwo .*other  \(default\)\n")
+        self.assertTrue(self.run_cli("status").startswith("two: stopped"))  # only reads, so no notice
+        self.assertTrue(self.run_cli("config", "set", "MaxPlayers", "9").startswith("Server: two (default)\n"))
+        self.assertIn("MaxPlayers=9", (other / "Server/servertest.ini").read_text())
+        self.assertIn("MaxPlayers=8", self.ini.read_text())
+        self.assertTrue(self.run_cli("-s", "one", "config", "set", "MaxPlayers", "7").startswith("MaxPlayers: 8 -> 7"))
+        os.environ["PZ_SERVER"] = "one"  # setUp() restores the environment
+        self.assertTrue(self.run_cli("config", "set", "MaxPlayers", "6").startswith("Server: one (PZ_SERVER)\n"))
+        self.assertTrue(self.run_cli("-s", "two", "status").startswith("two"))
+        self.assertIn("PZ_SERVER is set to one", self.run_cli("servers", "default"))
+        os.environ["PZ_SERVER"] = "three"
+        self.assertIn("no server three, which PZ_SERVER names", self.run_cli("stop"))
+        os.environ["PZ_SERVER"] = ""
+        self.assertIn("--clear goes alone", self.run_cli("servers", "default", "one", "--clear"))
+        self.add("three")
+        self.run_cli("servers", "forget", "two")
+        self.assertIn("Choose a server with -s: one, three", self.run_cli("stop"))  # not another one by itself
+        self.run_cli("servers", "default", "one")
+        profile.path_of("one").unlink()
+        self.assertIn("default server one is not on the list", self.run_cli("stop"))
+        self.run_cli("servers", "default", "--clear")
+        self.assertIn("three: stopped", self.run_cli("status"))
+
     def test_list_add_edit_forget(self):
         self.assertIn("No servers", self.run_cli("servers", "list"))
         self.assertIn("Added old", self.add())

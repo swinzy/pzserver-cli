@@ -27,7 +27,7 @@ class Wait:
     """phase: "waiting", "working" (it stops the server now, and cannot be cancelled any more), or "done".
 
     lost: it neither waits nor finished, because its program ended, for example when the machine restarted.
-    until: when it gives up. Times are in seconds since 1970.
+    clean: it did its work, without any warning. until: when it gives up. Times are in seconds since 1970.
     """
     id: str
     action: str
@@ -38,6 +38,7 @@ class Wait:
     backup: bool = False
     phase: str = "waiting"
     ended: float | None = None
+    clean: bool = False
     lost: bool = False
 
 
@@ -137,9 +138,9 @@ class Waiting:
         with self._locked():
             self._save(replace(self.get(), phase="working"))
 
-    def finish(self):
+    def finish(self, clean):
         with self._locked():
-            self._save(replace(self.get(), phase="done", ended=time.time()))
+            self._save(replace(self.get(), phase="done", ended=time.time(), clean=clean))
 
 
 def _run(*command):

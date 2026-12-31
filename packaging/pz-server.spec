@@ -2,7 +2,7 @@
 %global pylib %{_datadir}/pz-server
 
 Name:           pz-server
-Version:        0.2.1
+Version:        0.2.2
 Release:        1%{?dist}
 Summary:        Manage Project Zomboid dedicated servers
 
@@ -58,6 +58,10 @@ PYTHONPATH=%{buildroot}%{pylib} %{python3} -m unittest
 %{pylib}/
 
 %changelog
+* Thu Dec 31 2026 Stephen Zhang <git-noreply@swz.dev> - 0.2.2-1
+- Add a default server: servers default, and the variable PZ_SERVER
+- Show the last restart when empty in one line; add status --full
+
 * Thu Dec 31 2026 Stephen Zhang <git-noreply@swz.dev> - 0.2.1-1
 - Add restart --when-empty and stop --when-empty, and --backup for both
 

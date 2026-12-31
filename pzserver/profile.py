@@ -33,6 +33,7 @@ ABOUT = {"program": "folder of the installed game server", "data": "folder with 
          "backups": "folder for backups; not in data or program",
          "host": "another machine, such as ssh:myserver", "server": "its name on that machine",
          "command": "where pz-server is on that machine"}
+VARIABLE = "PZ_SERVER"  # names the server for commands without -s
 SAVED = "Saving took"
 SAVE_SECONDS, PLAYERS_SECONDS, POLL_SECONDS = 120, 5, 0.2
 RUN_KEYS = {"direct": {"port", "udp_port", "steam", "memory", "state", "own_workshop"},
@@ -84,14 +85,52 @@ def _check_known(name):
         raise Problem(f"There is no server {name}. Known: {', '.join(names()) or 'none'}")
 
 
+def _default_path():
+    return config_folder() / "default"
+
+
+def default():
+    """The server that "servers default" chose, or None."""
+    try:
+        return _default_path().read_text("utf-8").strip() or None
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as error:
+        raise Problem(f"Cannot read {_default_path()}: {error}") from None
+
+
+def set_default(name):
+    """None: no default any more."""
+    if name is not None:
+        _check_known(name)
+        write_text(_default_path(), name + "\n", backup=False)
+        return
+    try:
+        _default_path().unlink(missing_ok=True)
+    except OSError as error:
+        raise Problem(f"Cannot remove {_default_path()}: {error.strerror}") from None
+
+
+def choose():
+    """The server for a command without -s, and what chose it: "PZ_SERVER", "default", or None for the only one."""
+    known = names()
+    for source, name in ((VARIABLE, os.environ.get(VARIABLE)), ("default", default())):
+        if name:
+            if name not in known:
+                raise Problem(f"There is no server {name}, which {source} names. Known: {', '.join(known) or 'none'}"
+                              if source == VARIABLE else f"The default server {name} is not on the list any more. "
+                              f"Choose another with: pz-server servers default NAME")
+            return name, source if len(known) > 1 else None
+    if len(known) != 1:
+        raise Problem(f"Choose a server with -s: {', '.join(known)}" if known
+                      else "No server is set up. Use: pz-server servers add, or servers create")
+    return known[0], None
+
+
 def load(name=None):
     """A Profile, or a Remote for a server on another machine."""
-    known = names()
     if name is None:
-        if len(known) != 1:
-            raise Problem(f"Choose a server with -s: {', '.join(known)}" if known
-                          else "No server is set up. Use: pz-server servers add, or servers create")
-        name = known[0]
+        name, _ = choose()
     values = load_values(name)
     try:
         return build(name, values)
@@ -164,13 +203,15 @@ def save_values(name, values):
 
 
 def forget(name):
-    """Removes the description only. Returns its text."""
+    """Removes the description only, and does not choose another default. Returns its text."""
     _check_known(name)
     try:
         text = path_of(name).read_text("utf-8", "replace")
         path_of(name).unlink()
     except OSError as error:
         raise Problem(f"Cannot remove {path_of(name)}: {error.strerror}") from None
+    if default() == name:
+        set_default(None)
     return text
 
 

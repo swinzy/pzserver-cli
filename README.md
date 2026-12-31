@@ -83,7 +83,7 @@ A server on another machine: see [docs/ssh.md](docs/ssh.md).
 ```
 pz-server [-s SERVER] COMMAND
 
-status
+status [--full]
 start
 restart [--backup] [--when-empty [--empty-for TIME] [--within TIME]]
 stop [--backup] [--when-empty [--empty-for TIME] [--within TIME]] [--apply-pending]
@@ -119,6 +119,7 @@ backups restore BACKUP [-r] [--yes]
 backups delete BACKUP ... [--yes]
 
 servers list
+servers default [SERVER | --clear]
 servers add SERVER --program FOLDER --data FOLDER [...]
 servers create SERVER [--program FOLDER] [--from SERVER|FILE [--with-save]] [...]
 servers edit SERVER KEY VALUE [KEY VALUE ...]
@@ -128,7 +129,7 @@ servers delete SERVER [--force]
 hosts install SERVER
 ```
 
-- `-s` is not needed if there is only one server.
+- `-s` is not needed if there is only one server, or if you chose a default: see [Several servers](#several-servers).
 - **Changes need a stopped server**, because the game writes its settings files when it stops. With `-r` the change is checked first, then the server is stopped, changed, and always started again. With `-p` (`--pending`) it waits for the next restart: see [Pending changes](#pending-changes).
 - Only the lines that change are rewritten. The previous file is kept next to it as `<file>.bak-pz-server`.
 - Sandbox options in groups are named like `ZombieLore.Speed`. Options of a new mod appear after the server has started with it once.
@@ -179,7 +180,7 @@ This covers `systemctl restart`, Cockpit, a restart after a crash or after `quit
 ## Restart when nobody is online
 ```bash
 pz-server restart --when-empty --backup
-pz-server status             # what waits, and later how it went
+pz-server status             # what waits, and later how it went; --full for all of its output
 pz-server restart --cancel
 ```
 The command returns at once. A program in the background on the server's machine asks the server every 20 seconds who is online, and restarts it once nobody has been there for 2 minutes. You can log out, also from SSH. `stop --when-empty` stops the server in the same way.
@@ -218,6 +219,9 @@ A backup holds everything that belongs to one server: the world with its charact
 - The game also makes its own backups, in `backups/` in the data folder. They lack local mods, `Lua/` and `mod_storage/`.
 
 ## Several servers
+- `servers default NAME` chooses the server for commands without `-s`, and `servers default --clear` has none again. The environment variable `PZ_SERVER` comes before it, for one terminal or script; `-s` comes before both.
+  - A command that can change something first says which server it took, such as `Server: live (default)`. **Look at it before you go on typing:** `restart` acts at once.
+  - `servers edit`, `forget` and `delete` always need the name. If the default server is forgotten or deleted, there is no default until you choose one.
 - `servers create` gives each server its own data folder, `~/.local/share/pz-server/<name>` unless you choose one with `--data`, and ports that no other server on the list uses.
 - **Servers can share one installed game.** Each new server runs in `pz-server/game` in its data folder, which holds hard links to the game's files and its own Workshop downloads. It takes almost no space, and follows updates of the game at the next start. On another disk than the game, it is a full copy.
 - `--from` copies the settings and local mods of another server or an export. `--with-save` also copies the world and the player accounts; the other server has to be stopped. The copy gets its own ports and RCON password, and its Discord token and other tokens are emptied.
