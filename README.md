@@ -1,5 +1,7 @@
 # pz-server
 
+<img src="logo.png" alt="The logo of pz-server: a terminal is connected to a server that holds a game world" width="256">
+
 Manages Project Zomboid (Build 42) dedicated servers from the command line: start and stop, settings, sandbox options, mods, logs, exports and backups.
 
 **Early version.** It works for Linux servers that it starts itself, that run as a systemd unit, or that run in a Podman or Docker container; on the same machine or over SSH.
