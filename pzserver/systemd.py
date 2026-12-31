@@ -36,6 +36,10 @@ class SystemdUnit:
             return False
         return state["ActiveState"] not in ("inactive", "failed")
 
+    def run_id(self):
+        """Another one after each start."""
+        return self._show().get("InvocationID")
+
     def applies_pending(self):
         """Whether the unit itself runs "pz-server ... pending apply" before each start."""
         return "pending apply" in self._show().get("ExecStartPre", "")

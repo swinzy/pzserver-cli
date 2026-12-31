@@ -14,10 +14,15 @@ Updating or removing `pz-server` never touches servers, their settings, backups 
 The old file comes first in most shells, and keys and units name its path. So change those first, and delete it last.
 
 On the machine with the server:
-1. Install the package from COPR as in the [README](../README.md#install), and check it: `/usr/bin/pz-server --version`. The version must not be older than that of `~/.local/bin/pz-server`.
-2. In `~/.ssh/authorized_keys`, in each line of a restricted key, replace `$HOME/.local/bin/pz-server` with `/usr/bin/pz-server`. Keep a session open until you have tried the key.
+1. Install the package from COPR as in the [README](../README.md#install), and check it: `/usr/bin/pz-server --version`. The version must not be older than that of `~/.local/bin/pz-server`. `type -a pz-server` shows every copy that the shell finds, the one that it uses first. Two different places, such as `~/.local/bin/pz-server` and `/usr/bin/pz-server`, mean that the old file still hides the package.
+2. In `~/.ssh/authorized_keys`, in each line of a restricted key, replace `$HOME/.local/bin/pz-server` with `/usr/bin/pz-server`. Keep a session open until you have tried the key. These commands make a copy first, and then show only what each key runs:
+   ```bash
+   cp -p ~/.ssh/authorized_keys ~/.ssh/authorized_keys.before-package
+   sed -i -E 's#(\$HOME|~|/home/[^/ "]+)/\.local/bin/pz-server#/usr/bin/pz-server#g' ~/.ssh/authorized_keys
+   grep -o 'command="[^"]*"' ~/.ssh/authorized_keys
+   ```
 3. If the server's unit applies pending changes, its line becomes `ExecStartPre=-/usr/bin/pz-server -s zomboid pending apply`. It counts from the next start on; run `systemctl --user daemon-reload` if you edited the file by hand.
-4. Delete the old file: `rm ~/.local/bin/pz-server`. Shells that are still open need `hash -r`.
+4. Delete the old file: `rm ~/.local/bin/pz-server`. Shells that are still open need `hash -r`. Now `type -a pz-server` shows only the package. On some systems `/bin` is the same folder as `/usr/bin`, and the package shows up as both.
 
 On each computer that reaches it over SSH:
 

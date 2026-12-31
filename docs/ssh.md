@@ -30,7 +30,7 @@ What comes after `serve` says what the key may do:
 | Add, install, enable, disable, remove and order mods | no | yes | yes |
 | Show pending changes | yes | yes | yes |
 | Make changes `--pending`, cancel or apply them | no | yes, except passwords and tokens | yes |
-| `start`, `stop`, `restart` | no | yes | yes |
+| `start`, `stop`, `restart`, also `--when-empty` and `--backup` | no | yes | yes |
 | `export` without passwords, `backups create` | no | yes | yes |
 | Console commands (`send`) | no | only `players`, `save` and `servermsg` | all |
 | Set passwords and tokens | no | no | yes |

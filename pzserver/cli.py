@@ -3,6 +3,7 @@ import argparse
 import contextlib
 import getpass
 import os
+import re
 import select
 import shlex
 import shutil
@@ -14,7 +15,7 @@ from collections import deque
 from datetime import datetime
 from pathlib import Path
 
-from . import __version__, manage, profile
+from . import __version__, manage, profile, waiting
 from . import files as filelib
 from .errors import Problem, StartTimeout
 from .export import PARTS, needs_stopped, write_export
@@ -28,6 +29,8 @@ from .textfile import check_writable
 FOLLOW_SECONDS = 0.5
 # Console commands that can neither change a password nor give anyone rights.
 HARMLESS_COMMANDS = ("players", "save", "servermsg")
+EMPTY_SECONDS = 120  # nobody online for this long counts as empty
+PLAYERS_POLL_SECONDS = 20  # at most
 NEEDS_YES = 3  # exit code: nothing was done, and --apply-pending would do it
 
 
@@ -129,6 +132,8 @@ def do_stop(server, args):
     if not server.control.is_running():
         say("The server is not running.")
         return
+    if server.waiting.cancel():
+        say("Cancelled the restart or stop that waited for an empty server.")
     say(f"Stopping {server.title} ...")
     force = getattr(args, "force", False)
     if server.run == "systemd":
@@ -143,16 +148,136 @@ def do_stop(server, args):
 
 
 def do_stop_command(server, args):
-    with Unattended() if args.apply_pending else contextlib.nullcontext():
+    if args.cancel or args.when_empty and not args.waiter:
+        plan_wait(server, args, "stop")
+    elif args.waiter:
+        wait_until_empty(server, args, "stop", stop_now)
+    else:
+        stop_now(server, args)
+
+
+def stop_now(server, args):
+    with Unattended() if args.apply_pending or args.backup else contextlib.nullcontext():
         do_stop(server, args)
+        if args.backup:
+            say_backup(server.backups.create())
         if args.apply_pending:
             apply_pending(server)
 
 
 def do_restart(server, args):
+    if args.cancel or args.when_empty and not args.waiter:
+        plan_wait(server, args, "restart")
+    elif args.waiter:
+        wait_until_empty(server, args, "restart", restart_now)
+    else:
+        restart_now(server, args)
+
+
+def restart_now(server, args):
     with Unattended():
         do_stop(server, args)
+        if args.backup:
+            say("Making a backup ...")
+            try:
+                say_backup(server.backups.create())
+            except (Problem, OSError) as error:  # the server has to start again in any case
+                warn(f"no backup was made: {error}")
         do_start(server, args)
+
+
+# Waiting until nobody is online
+
+def plan_wait(server, args, action):
+    """Starts the program that waits in the background, or ends it."""
+    if args.cancel:
+        wait = server.waiting.get()
+        if wait and wait.phase == "working" and not wait.lost:
+            raise Problem(f"Too late: the {wait.action} has begun.")
+        say("Cancelled." if server.waiting.cancel() else "Nothing waits.")
+        return
+    if not server.control.is_running():
+        raise Problem("The server is not running.")
+    options = [name for name, given in (("--backup", args.backup), ("--force", args.force),
+                                        ("--apply-pending", getattr(args, "apply_pending", False))) if given]
+    if args.within is not None:
+        options += ["--within", f"{args.within}s"]
+    waiting.launch(server.waiting, ["-s", server.title, action, "--when-empty", "--empty-for", f"{args.empty_for}s",
+                                    *options], unit=server.run != "direct")
+    say(wait_text(server.waiting.get()))
+    if count_players(server) is None:
+        warn("the server does not say now how many players are online. Until it does, it counts as not empty.")
+
+
+def count_players(server):
+    """None if it is not known."""
+    try:
+        return server.players()
+    except (Problem, OSError):  # still starting, or RCON is off
+        return None
+
+
+def wait_until_empty(server, args, action, work):
+    """The program in the background. Its output is the log that status shows."""
+    until = None if args.within is None else time.time() + args.within
+    run = server.control.run_id()
+    server.waiting.enter(waiting.Wait(args.waiter, action, args.empty_for, os.getpid(), time.time(), until, args.backup))
+    try:
+        if _wait_until_empty(server, args.empty_for, run, until):
+            server.waiting.begin()
+            work(server, args)
+    except Problem as problem:
+        warn(problem)
+    finally:
+        server.waiting.finish()
+
+
+def _wait_until_empty(server, empty_for, run, until):
+    """False if there is nothing to do any more. Whatever cannot be found out counts as not empty."""
+    since, pause = None, min(PLAYERS_POLL_SECONDS, max(empty_for / 6, 1))
+    while True:
+        with contextlib.suppress(Problem):
+            if not server.control.is_running() or server.control.run_id() != run:
+                warn("nothing was done, because the server was stopped or restarted in another way.")
+                return False
+        asked = time.monotonic()
+        if count_players(server) != 0:
+            since = None
+        elif since is None:
+            since = time.monotonic()
+        if since is not None and asked - since >= empty_for and count_players(server) == 0:
+            return True
+        if until is not None and time.time() > until:
+            warn("nothing was done, because the server was not empty in time.")
+            return False
+        time.sleep(pause)
+
+
+def show_time(seconds):
+    return datetime.fromtimestamp(seconds).strftime("%Y-%m-%d %H:%M")
+
+
+def wait_text(wait):
+    name = wait.action + (" with a backup" if wait.backup else "")
+    if wait.lost:
+        return f"The {name} that waited for an empty server is gone: its program was ended, or the machine restarted."
+    if wait.phase == "waiting":
+        return (f"A {name} waits for an empty server (nobody online for {show_duration(wait.empty_for)}), "
+                f"since {show_time(wait.since)}" + (f", until {show_time(wait.until)} at the latest" if wait.until else "")
+                + f". To cancel it: pz-server {wait.action} --cancel")
+    if wait.phase == "working":
+        return f"The {name} that waited for an empty server is under way."
+    return f"The {name} that waited for an empty server ended at {show_time(wait.ended)}:"
+
+
+def say_wait(server):
+    wait = server.waiting.get()
+    if wait is None:
+        return
+    say(wait_text(wait))
+    if wait.phase != "waiting":
+        for line in server.waiting.log().splitlines():
+            say(f"  {line}")
 
 
 def do_status(server, args):
@@ -163,6 +288,7 @@ def do_status(server, args):
             players = server.players()
             if players is not None:
                 say(f"players: {players}")
+    say_wait(server)
     if server.server.ini_path.exists():
         enabled = server.server.mod_list()
         say(f"mods: {len(enabled.mods)}")
@@ -934,6 +1060,8 @@ def serve(args):
     # These could run or replace any program of this user.
     if wanted.group in ("servers", "hosts", "serve"):
         raise Problem(f"This key may not use \"{wanted.group}\".")
+    if getattr(wanted, "waiter", None):
+        raise Problem("This key may not use --waiter.")
     if wanted.action is do_install_mods and not wanted.packed:
         raise Problem("This key may only install mods that it sends.")
     if args.server and wanted.server not in (None, args.server):
@@ -968,6 +1096,13 @@ def check_no_passwords(args, wanted):
 
 
 def check_options(args):
+    if hasattr(args, "when_empty"):
+        if (args.empty_for is not None or args.within is not None) and not args.when_empty:
+            raise Problem("--empty-for and --within only go with --when-empty.")
+        if args.cancel and (args.when_empty or args.backup or args.force or getattr(args, "apply_pending", False)):
+            raise Problem("--cancel goes alone.")
+        if args.empty_for is None:
+            args.empty_for = EMPTY_SECONDS
     if getattr(args, "pending", False) and args.apply_pending:
         raise Problem("--pending lets the change wait, and --apply-pending makes the waiting ones now. Use one of them.")
 
@@ -977,6 +1112,25 @@ def positive(text):
     if number < 0:
         raise ValueError
     return number
+
+
+UNITS = {"h": 3600, "m": 60, "s": 1}
+
+
+def duration(text):
+    """Seconds, from a text such as 90s, 2m or 1h30m."""
+    match = re.fullmatch(r"(?=.)(?:(\d{1,4})h)?(?:(\d{1,5})m)?(?:(\d{1,6})s)?", text, re.ASCII)
+    if not match:
+        raise argparse.ArgumentTypeError(f"not a time such as 90s, 2m or 1h30m: {text}")
+    return sum(int(number or 0) * size for number, size in zip(match.groups(), UNITS.values()))
+
+
+def show_duration(seconds):
+    parts = []
+    for unit, size in UNITS.items():
+        number, seconds = divmod(seconds, size)
+        parts += [f"{number}{unit}"] if number else []
+    return "".join(parts) or "0s"
 
 
 def parser():
@@ -1007,6 +1161,15 @@ def parser():
     for command in (stop, add(groups, "restart", do_restart, "stop and start the server")):
         command.add_argument(
             "--force", action="store_true", help="end it if it does not stop by itself; unsaved changes are lost")
+        command.add_argument("--backup", action="store_true", help="make a backup once the server has stopped")
+        command.add_argument("--when-empty", action="store_true",
+                             help="return at once, and do it in the background as soon as nobody is online")
+        command.add_argument("--empty-for", type=duration, metavar="TIME",
+                             help="how long nobody has to be online before that, such as 90s or 5m (default: 2m)")
+        command.add_argument("--within", type=duration, metavar="TIME",
+                             help="give up if the server was not empty within this time, such as 8h")
+        command.add_argument("--cancel", action="store_true", help="drop the restart or stop that waits")
+        command.add_argument("--waiter", help=argparse.SUPPRESS)  # the program in the background
     add(groups, "send", do_send, "send a console command").add_argument("text", nargs="+")
     log = add(groups, "log", do_log, "show the server's log", read_only=True)
     log.add_argument("-n", "--lines", type=positive, default=50, help="how many lines (default: 50)")

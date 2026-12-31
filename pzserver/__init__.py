@@ -15,7 +15,7 @@ from .server import Server
 from .startup import StartWatch
 from .systemd import SystemdUnit
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"
 
 __all__ = ["Backup", "Backups", "Change", "Container", "IniFile", "Mod", "ModList", "Pending", "Problem", "Process",
            "SandboxFile", "Server", "StartTimeout", "StartWatch", "SystemdUnit", "find_mods", "is_secret", "read_mod", "redact"]

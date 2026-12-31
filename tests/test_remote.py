@@ -297,6 +297,26 @@ class RemoteTest(FolderTest):
         self.assertIn("Made the pending", self.tool("middle", "stop", "--apply-pending"))
         self.assertIn("MaxPlayers=12", self.ini.read_text())
 
+    def test_restart_when_empty(self):
+        self.install()
+        write(self.data / "db/servertest.db", "s3cret\n")
+        write(self.data / "players", "1")
+        self.tool("main", "start")
+        self.assertIn("may only read", self.tool("reader", "restart", "--when-empty", code=1))
+        self.assertIn("may not use --waiter", self.tool("middle", "restart", "--waiter", "x", code=1))
+        self.assertIn("waits for an empty", self.tool("middle", "restart", "--when-empty", "--empty-for", "1s", "--backup"))
+        self.tool("middle", "config", "set", "MaxPlayers", "9", "--pending")
+        self.assertIn("waits for an empty", self.tool("reader", "status"))
+        self.assertIn("may only read", self.tool("reader", "restart", "--cancel", code=1))
+        self.assertIn("Cancelled", self.tool("middle", "restart", "--cancel"))
+        self.tool("middle", "restart", "--when-empty", "--empty-for", "1s", "--backup")
+        write(self.data / "players", "0")
+        for _ in range(100):
+            if "ended at" in (out := self.tool("reader", "status")):
+                break
+        self.assertIn("Made the pending change: config set MaxPlayers 9", out)
+        self.assertIn("Players can join.", out)
+
     def typed(self, answer, server, *args, code=0):
         """Like tool(), in a terminal. As with a restricted key, the other machine has none."""
         main, end = pty.openpty()

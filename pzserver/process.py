@@ -85,6 +85,10 @@ class Process:
     def is_running(self):
         return self.pid() is not None
 
+    def run_id(self):
+        """Another one after each start; None if it does not run."""
+        return self.pid()
+
     def _command(self):
         try:
             settings = json.loads((self.program / "ProjectZomboid64.json").read_text("utf-8"))

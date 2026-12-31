@@ -31,7 +31,10 @@ if mode == "stuck":
 for line in sys.stdin:
     print("command", line.strip(), flush=True)
     if line.strip() == "players":
-        print(f"Players connected ({os.environ.get('FAKE_PLAYERS', 0)}): ", flush=True)
+        players = data / "players"  # a test can change it while the server runs
+        number = players.read_text() if players.exists() else os.environ.get("FAKE_PLAYERS", "0")
+        if number:
+            print(f"Players connected ({number}): ", flush=True)
     if line.strip() == "save":
         print("World saved", flush=True)  # the real server says this before it begins
         time.sleep(0.5)

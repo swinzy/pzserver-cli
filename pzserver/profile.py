@@ -17,6 +17,7 @@ from .remote import Remote
 from .server import Server, workshop_folder
 from .systemd import SystemdUnit
 from .textfile import read_text, write_text
+from .waiting import Waiting
 
 KEYS = {"program": str, "data": str, "name": str, "workshop": str, "run": str, "console": str,
         "port": int, "udp_port": int, "steam": bool, "own_workshop": bool, "memory": str, "state": str,
@@ -49,6 +50,10 @@ def state_folder():
 
 def pending_folder(name):
     return state_folder() / "pending" / name
+
+
+def waiting_folder(name):
+    return state_folder() / "waiting" / name
 
 
 def names():
@@ -170,8 +175,10 @@ def forget(name):
 
 
 def drop_pending(name):
-    """So that another server with this name does not get them."""
-    shutil.rmtree(pending_folder(name), ignore_errors=True)
+    """Also a waiting restart. So that another server with this name does not get them."""
+    Waiting(waiting_folder(name)).cancel()
+    for folder in (pending_folder(name), waiting_folder(name)):
+        shutil.rmtree(folder, ignore_errors=True)
 
 
 class Profile:
@@ -228,6 +235,10 @@ class Profile:
     @property
     def pending(self):
         return Pending(self.server, pending_folder(self.title))
+
+    @property
+    def waiting(self):
+        return Waiting(waiting_folder(self.title))
 
     def _wait_reply(self, line, find, seconds):
         """Sends a command and waits until find(reply and new log) gives something. None if it takes too long."""

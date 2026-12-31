@@ -17,11 +17,13 @@ sudo dnf copr enable m1nicrusher/pz-tools
 sudo dnf install pz-server
 ```
 
+**You used the single file on this machine before?** Then first read [how to change over](docs/install.md#from-the-single-file-to-the-package): the old file hides the package.
+
 **Everything else,** or without root: one file that needs Python 3.11 or later and nothing else. Download `pz-server` from the [latest release](https://github.com/swinzy/pzserver-cli/releases/latest), then:
 ```bash
 install -Dm 755 pz-server ~/.local/bin/pz-server
 ```
-`python3 build.py` makes the same file from the source, in `dist/`. To change from the file to the package, see [docs/install.md](docs/install.md).
+`python3 build.py` makes the same file from the source, in `dist/`.
 
 ## A new server
 `pz-server` does not install the game. SteamCMD does:
@@ -82,8 +84,10 @@ A server on another machine: see [docs/ssh.md](docs/ssh.md).
 pz-server [-s SERVER] COMMAND
 
 status
-start | restart
-stop [--apply-pending]
+start
+restart [--backup] [--when-empty [--empty-for TIME] [--within TIME]]
+stop [--backup] [--when-empty [--empty-for TIME] [--within TIME]] [--apply-pending]
+restart --cancel
 send <console command>
 log [-n LINES] [-f]
 
@@ -139,6 +143,8 @@ hosts install SERVER
 - Console commands that need quotes go into single quotes as a whole: `send 'servermsg "Restart in 5 minutes"'`.
 - `status` also shows how many players are online, if the server answers.
 - `start` and `restart` return once players can join, or with a warning after 10 minutes. The server then goes on starting.
+- `restart --backup` makes a backup while the server is stopped, before the pending changes. If that fails, the server starts anyway, and a warning says so.
+- `restart --when-empty` waits until nobody is online: see [Restart when nobody is online](#restart-when-nobody-is-online).
 - `stop --force` ends a server that does not react, or stops a container whose world cannot be saved. What was not saved is lost.
 
 ## Pending changes
@@ -169,6 +175,21 @@ ExecStartPre=-%h/.local/bin/pz-server -s zomboid pending apply
 This covers `systemctl restart`, Cockpit, a restart after a crash or after `quit` in the game, and a reboot. The `-` in front lets the server start even if this fails; what happened is in the unit's journal. It has to run as the user that has the server in its `pz-server` list, so a unit of the system needs `User=`, and the full path instead of `%h`.
 
 **A container without systemd cannot,** for example when Docker restarts it by itself or you use `docker restart`. `pz-server` says so when a change is given.
+
+## Restart when nobody is online
+```bash
+pz-server restart --when-empty --backup
+pz-server status             # what waits, and later how it went
+pz-server restart --cancel
+```
+The command returns at once. A program in the background on the server's machine asks the server every 20 seconds who is online, and restarts it once nobody has been there for 2 minutes. You can log out, also from SSH. `stop --when-empty` stops the server in the same way.
+
+- `--empty-for 10m` changes the 2 minutes. With `--within 8h` it gives up if the server was not empty in that time; without it, it waits until you cancel it.
+- If the server does not answer, for example because it is still starting or RCON is off, it counts as not empty.
+- The pending changes are made as in every restart, also those that you add while it waits.
+- Only one restart or stop can wait. It ends if the server is stopped or restarted in any other way: by `pz-server`, by systemd, or by a crash.
+- After a reboot of the machine nothing waits any more, and `status` says so. The background program is a systemd unit where that is possible: with `run = "systemd"` or `"container"`, for a user with lingering (`loginctl enable-linger`) or for root. Otherwise it is an ordinary process, and ends if your system ends all processes of a user who logs out.
+- **While it waits, new players may be kept out.** After an update of a mod on the Workshop, those who have the new version cannot join until the server has restarted. So if the players who are online stay for long, ask them for a break.
 
 ## Exports
 `export` packs the settings, or the parts that you name, into one `.tar.gz` that only you can read.

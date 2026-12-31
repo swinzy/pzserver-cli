@@ -44,6 +44,10 @@ class Container:
     def is_running(self):
         return self.state() in ("running", "paused", "restarting", "stopping")
 
+    def run_id(self):
+        """Another one after each start."""
+        return self._details()["State"].get("StartedAt")
+
     def _check_unit(self, details):
         unit = (details["Config"].get("Labels") or {}).get("PODMAN_SYSTEMD_UNIT")
         if unit:
