@@ -3,6 +3,7 @@ import os
 import subprocess
 import sys
 import time
+from unittest import mock
 
 from helpers import FolderTest, write
 from pzserver import Problem, Process, StartTimeout
@@ -14,6 +15,14 @@ class ProcessTest(FolderTest):
         super().setUp()
         self.process = Process(self.program, self.data, port=16361, udp_port=16362, steam=False, memory="1g")
         self.addCleanup(lambda: self.process.is_running() and self.process.kill())
+
+    def test_start_before_the_arguments_can_be_read(self):
+        with mock.patch.object(Process, "_is_ours", return_value=False):
+            self.process.start(20, admin_password="s3cret")
+            self.assertTrue(self.process.is_running())
+            self.assertEqual(self.process.stop(20), "quit")
+            self.assertFalse(self.process.is_running())
+        self.assertEqual((self.data / "db/servertest.db").read_text(), "s3cret\n")
 
     def test_life(self):
         self.process.start(20, admin_password="s3cret")
@@ -94,7 +103,6 @@ class ProcessTest(FolderTest):
         self.process.wait_started(20)
 
     def test_stuck(self):
-        from unittest import mock
         self.environment(FAKE_MODE="stuck")
         self.process.start(20, admin_password="x")
         with self.assertRaisesRegex(Problem, "still running"):

@@ -54,8 +54,10 @@ class Process:
 
     def pid(self):
         """Found by the server's arguments, so a stale file cannot mislead. None if it does not run."""
-        if self._child:
-            self._child.poll()  # otherwise a finished child stays in the process list
+        # A process that is just being started may have no arguments for a moment, so ask a child directly.
+        # poll() also takes a finished one off the process list.
+        if self._child and self._child.poll() is None:
+            return self._child.pid
         for entry in Path("/proc").iterdir():
             if entry.name.isdigit():
                 try:
