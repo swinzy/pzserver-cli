@@ -10,7 +10,7 @@
 2. Run `pz-server hosts install <name>`. It asks, then copies itself to `~/.local/bin/pz-server` on the other machine, which needs Python 3.11 or later. Run it again after an update. `--command /other/path/pz-server` in step 1 changes the place.
 3. On the other machine, add or create the server as described in the [README](../README.md).
 
-All commands then work as usual. `mods install` sends the folders over, and `files get` and `export` bring files back. Only `servers` has to run on the other machine itself.
+All commands then work as usual. `mods install` and `files put` send files over, and `files get` and `export` bring files back. Only `servers` has to run on the other machine itself.
 
 A change with `-r` is finished even if the connection breaks in the middle, so the server does not stay stopped.
 
@@ -25,9 +25,10 @@ What comes after `serve` says what the key may do:
 
 | | `--read-only` | `--no-passwords` | nothing |
 |---|---|---|---|
-| `status`, `log`, `files`; showing settings, mods and the list of backups | yes | yes | yes |
+| `status`, `log`; `files list`, `show` and `get`; showing settings, mods and the list of backups | yes | yes | yes |
 | Change settings and sandbox options | no | yes, except passwords and tokens | yes |
 | Add, install, enable, disable, remove and order mods | no | yes | yes |
+| `files put` and `files remove`, only in `data/mod_storage/` | no | yes | yes |
 | Show pending changes | yes | yes | yes |
 | Make changes `--pending`, cancel or apply them | no | yes, except passwords and tokens | yes |
 | `start`, `stop`, `restart`, also `--when-empty` and `--backup` | no | yes | yes |

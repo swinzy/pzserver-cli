@@ -17,7 +17,7 @@ from pathlib import Path
 
 from . import __version__, manage, profile, waiting
 from . import files as filelib
-from .errors import Problem, StartTimeout
+from .errors import AlreadyExists, ConnectionFailed, NotAllowed, Problem, StartTimeout
 from .export import PARTS, needs_stopped, write_export
 from .mods import find_mods
 from .pending import Change
@@ -32,6 +32,8 @@ HARMLESS_COMMANDS = ("players", "save", "servermsg")
 EMPTY_SECONDS = 120  # nobody online for this long counts as empty
 PLAYERS_POLL_SECONDS = 20  # at most
 WARNING, MADE = "Warning: ", "Made the pending change: "
+# The exit codes of "files put" and "files remove", so that a script can tell them apart. Other commands end with 1.
+EXIT_CODES = {AlreadyExists: 4, NotAllowed: 5, ConnectionFailed: 6}
 NEEDS_YES = 3  # exit code: nothing was done, and --apply-pending would do it
 
 
@@ -710,14 +712,60 @@ def file_target(args):
 
 def do_get_file(server, args):
     file, is_text = filelib.ServerFiles(server.server).open(args.path)
+    hidden = False
+
+    def write(out):
+        nonlocal hidden
+        hidden = filelib.copy(file, is_text, out, args.show_secrets)
     with file:
         if args.target == "-":
-            filelib.copy(file, is_text, sys.stdout.buffer, args.show_secrets)
+            write(sys.stdout.buffer)
             sys.stdout.buffer.flush()
-            return
-        target = file_target(args)
-        filelib.save_as(target, lambda out: filelib.copy(file, is_text, out, args.show_secrets))
-        say(str(target))
+        else:
+            target = file_target(args)
+            filelib.save_as(target, write)
+            say(str(target))
+    if hidden:
+        warn(f"passwords or tokens in {args.path} are hidden in the copy, so it is not the same. "
+             "For an exact copy, use --show-secrets.")
+
+
+@contextlib.contextmanager
+def opened_source(name):
+    """(binary file, its name, size, sha256)"""
+    path = Path(name).expanduser()
+    try:
+        with open(path, "rb", buffering=0) as file:  # its position counts when ssh goes on reading it
+            yield file, path.name, *filelib.measure(file)
+    except OSError as error:
+        raise Problem(f"Cannot read {name}: {error.strerror}") from None
+
+
+def do_put_file(server, args):
+    files = filelib.ServerFiles(server.server)
+    if args.sent:
+        name, (size, sha256) = args.file, args.sent
+        if not (size.isascii() and size.isdecimal()):
+            raise Problem("The size has to be a number.")
+        path = files.put(sys.stdin.buffer, args.path, name, int(size), sha256, args.replace)
+    else:
+        with opened_source(args.file) as (file, name, size, sha256):
+            path = files.put(file, args.path, name, size, sha256, args.replace)
+    say(f"{path} ({show_size(int(size))})")
+
+
+def confirm_remove(args, title):
+    confirm(args, f"Delete for good from {title}: {', '.join(args.paths)}"
+                  f"{' (folders with everything in them)' if args.recursive else ''}?")
+
+
+def do_remove_files(server, args):
+    files = filelib.ServerFiles(server.server)
+    files.check_remove(*args.paths, recursive=args.recursive)
+    confirm_remove(args, server.title)
+    files.remove(*args.paths, recursive=args.recursive)
+    for path in args.paths:
+        say(f"Removed {path}")
 
 
 # Export
@@ -999,6 +1047,14 @@ def run_remote(remote, args, argv):
         filelib.save_as(target, write)
         say(str(target))
         return code
+    if args.action is do_put_file:
+        with opened_source(args.file) as (file, name, size, sha256):
+            return check_understood(remote, remote.run(
+                ["files", "put", *(["--replace"] if args.replace else []), "--sent", str(size), sha256, "--", name,
+                 args.path], stdin=file))
+    if args.action is do_remove_files:
+        confirm_remove(args, remote.title)
+        argv = ["files", "remove", "--yes", *(["--recursive"] if args.recursive else []), "--", *args.paths]
     if args.action is do_export and args.output != "-":
         def fetch(out):
             nonlocal code
@@ -1032,6 +1088,10 @@ def run_remote(remote, args, argv):
         (args.action is do_set and args.value is None)
     code = ask_here(lambda *yes: remote.run([*argv[:2], *yes, *argv[2:]],
                                             terminal=asks and sys.stdin.isatty() and sys.stdout.isatty()))
+    return check_understood(remote, code)
+
+
+def check_understood(remote, code):
     if code == 2:
         warn(f"the other machine did not understand this. Its pz-server may be older: "
              f"pz-server hosts install {remote.title}")
@@ -1079,6 +1139,7 @@ def serve(args):
     if not argv:
         raise Problem("This key only runs pz-server commands" + (" that read." if args.read_only else "."))
     wanted = parser().parse_args(argv)
+    args.action = wanted.action  # decides the exit codes
     check_options(wanted)
     if getattr(wanted, "show_secrets", False) or getattr(wanted, "with_secrets", False):
         raise Problem("This key may only read, and without secrets." if args.read_only
@@ -1091,7 +1152,7 @@ def serve(args):
     if changes and not args.allow_backup_changes:
         raise Problem("This key may not restore or delete backups.")
     if args.read_only and not download and not getattr(wanted, "read_only", False):
-        raise Problem("This key may only read, and without secrets.")
+        raise NotAllowed("This key may only read, and without secrets.")
     # These could run or replace any program of this user.
     if wanted.group in ("servers", "hosts", "serve"):
         raise Problem(f"This key may not use \"{wanted.group}\".")
@@ -1099,8 +1160,10 @@ def serve(args):
         raise Problem("This key may not use --waiter.")
     if wanted.action is do_install_mods and not wanted.packed:
         raise Problem("This key may only install mods that it sends.")
+    if wanted.action is do_put_file and not wanted.sent:  # it would read any file of this user
+        raise NotAllowed("This key may only put files that it sends.")
     if args.server and wanted.server not in (None, args.server):
-        raise Problem(f"This key may only use {args.server}.")
+        raise NotAllowed(f"This key may only use {args.server}.")
     server = pick(args.server or wanted.server, wanted)
     if isinstance(server, Remote):
         raise Problem(f"{server.title} is on another machine.")
@@ -1126,7 +1189,7 @@ def check_no_passwords(args, wanted):
             raise Problem("This key may not set passwords and tokens.")
     elif not wanted.read_only and wanted.action not in (
             do_start, do_stop_command, do_restart, do_change_mods, do_install_mods, do_export, do_create_backup,
-            do_cancel_pending, do_apply_pending):
+            do_put_file, do_remove_files, do_cancel_pending, do_apply_pending):
         raise Problem("This key may not do this, because it could reveal or change passwords.")
 
 
@@ -1266,6 +1329,16 @@ def parser():
     for command in (show, get_file):
         command.add_argument("--show-secrets", action="store_true", help="do not hide passwords and tokens")
 
+    put = add(files, "put", do_put_file, f"copy a file from this machine into {filelib.MOD_DATA}/ on the server")
+    put.add_argument("file", metavar="FILE")
+    put.add_argument("path", metavar="PATH", help="a folder or a new file; missing folders are made")
+    put.add_argument("--replace", action="store_true", help="if there is such a file already, replace it")
+    put.add_argument("--sent", nargs=2, help=argparse.SUPPRESS)  # size and SHA-256 of the file, which comes in over SSH
+    remove = add(files, "remove", do_remove_files, f"delete files in {filelib.MOD_DATA}/ for good")
+    remove.add_argument("paths", nargs="+", metavar="PATH")
+    remove.add_argument("-R", "--recursive", action="store_true", help="also folders, with everything in them")
+    remove.add_argument("-y", "--yes", action="store_true", help="do not ask")
+
     export = add(groups, "export", do_export, "pack settings, logs or saves into one file", restart=True)
     export.add_argument("parts", nargs="*", metavar="PART", help=f"{', '.join(PARTS)} (default: settings)")
     export.add_argument("-o", "--output", metavar="FILE", help="a folder or a new file; - for the output")
@@ -1351,7 +1424,9 @@ def run(argv=None):
         say(f"pz-server: {problem}", sys.stderr)
         sys.exit(NEEDS_YES)
     except Problem as problem:
-        sys.exit(f"pz-server: {problem}")
+        say(f"pz-server: {problem}", sys.stderr)
+        known = getattr(args, "action", None) in (do_put_file, do_remove_files)
+        sys.exit(EXIT_CODES.get(type(problem), 1) if known else 1)
     except KeyboardInterrupt:
         sys.exit(130)
     except BrokenPipeError:

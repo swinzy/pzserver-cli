@@ -1,7 +1,10 @@
+import hashlib
+import io
 import os
 
 from helpers import FolderTest, write
 from pzserver import IniFile, Problem, SandboxFile, Server, redact
+from pzserver.errors import AlreadyExists, NotAllowed
 from pzserver.files import ServerFiles
 
 SANDBOX = '''SandboxVars = {
@@ -189,3 +192,96 @@ class ServerFilesTest(FolderTest):
         files = ServerFiles(Server(self.folder, self.data))
         with self.assertRaises(Problem):
             files.open("program/data/db/notes.txt")
+
+
+class ModDataTest(FolderTest):
+    def setUp(self):
+        super().setUp()
+        self.files, self.base = ServerFiles(Server(self.program, self.data)), self.data / "mod_storage"
+
+    def put(self, path, data=b"tape\0", name="a.txt", size=None, **options):
+        return self.files.put(io.BytesIO(data), path, name, len(data) if size is None else size,
+                              hashlib.sha256(data).hexdigest(), **options)
+
+    def test_put(self):
+        self.data.chmod(0o755)
+        self.assertEqual(self.put("data/mod_storage"), "data/mod_storage/a.txt")
+        self.base.chmod(0o750)
+        self.assertEqual(self.put("data/mod_storage/x/y/"), "data/mod_storage/x/y/a.txt")
+        self.assertEqual(self.put("data/mod_storage/x/y", name="\u78c1\u5e26 2.txt"), "data/mod_storage/x/y/\u78c1\u5e26 2.txt")
+        self.assertEqual(self.put("data/mod_storage/x/b c.txt"), "data/mod_storage/x/b c.txt")
+        self.assertEqual((self.base / "x/y/\u78c1\u5e26 2.txt").read_bytes(), b"tape\0")
+        self.assertEqual([(self.base / p).stat().st_mode & 0o777 for p in ("x", "x/y", "x/y/a.txt", "a.txt")],
+                         [0o750, 0o750, 0o640, 0o644])
+
+    def test_replace(self):
+        self.put("data/mod_storage/")
+        with self.assertRaises(AlreadyExists):
+            self.put("data/mod_storage/", b"new")
+        self.assertEqual((self.base / "a.txt").read_bytes(), b"tape\0")
+        (self.base / "a.txt").chmod(0o604)
+        self.put("data/mod_storage/", b"new", replace=True)
+        self.assertEqual(((self.base / "a.txt").read_bytes(), (self.base / "a.txt").stat().st_mode & 0o777), (b"new", 0o604))
+        with self.assertRaises(Problem):
+            self.put("data/", b"x")
+        (self.base / "folder/a.txt").mkdir(parents=True)
+        with self.assertRaisesRegex(Problem, "a folder with this name"):
+            self.put("data/mod_storage/folder", replace=True)
+
+    def test_incomplete(self):
+        for size in (4, 6):
+            with self.assertRaisesRegex(Problem, "completely"):
+                self.put("data/mod_storage/new/folder/", size=size)
+        self.assertFalse(self.base.exists())
+        self.base.mkdir()
+        with self.assertRaisesRegex(Problem, "space"):
+            self.put("data/mod_storage/", size=1 << 60)
+        with self.assertRaisesRegex(Problem, "Cannot write"):
+            self.put("data/mod_storage/" + "x" * 300)
+        self.assertEqual(list(self.base.iterdir()), [])
+
+    def test_only_there(self):
+        outside = write(self.folder / "outside/x.txt", "x")
+        self.base.mkdir()
+        (self.base / "out").symlink_to(outside.parent)
+        (self.base / "link.txt").symlink_to(outside)
+        before = {p: p.read_bytes() for p in self.folder.rglob("*") if p.is_file()}
+        for path in ("data/Server/servertest.ini", "data/mod_storage/../Server/servertest.ini", "data/mod_storage/..",
+                     "data/mod_storage/../mod_storage2/x", "data/mod_storage/out/x.txt", "data/mod_storage/out/new/",
+                     "program/mod_storage/x", "data/mod_storagex/x", "/etc/x", "", "data", "data/mod_storage/a\nb", "data/mod_storage/a\0b",
+                     "data/mod_storage//etc/x/../../../../x"):
+            for action in (lambda: self.put(path, replace=True), lambda: self.files.remove(path, recursive=True)):
+                with self.subTest(path=path), self.assertRaises(NotAllowed):
+                    action()
+        for path in ("data/mod_storage", "data/mod_storage/", "data/mod_storage/."):
+            with self.subTest(path=path), self.assertRaises(NotAllowed):
+                self.files.remove(path, recursive=True)
+        with self.assertRaises(NotAllowed):
+            self.put("data/mod_storage/", name="../x")
+        self.assertEqual(before, {p: p.read_bytes() for p in self.folder.rglob("*") if p.is_file()})
+        self.put("data/mod_storage/link.txt", replace=True)  # the link, not what it leads to
+        self.files.remove("data/mod_storage/out")
+        self.assertEqual(outside.read_text(), "x")
+        self.assertEqual([p.name for p in self.base.iterdir()], ["link.txt"])
+
+    def test_linked_folder(self):
+        (self.folder / "elsewhere").mkdir()
+        self.base.symlink_to(self.folder / "elsewhere")
+        with self.assertRaises(NotAllowed):
+            self.put("data/mod_storage/")
+
+    def test_remove(self):
+        for path in ("x/a.txt", "x/deep/b.txt", "c.txt"):
+            write(self.base / path, "x")
+        with self.assertRaisesRegex(Problem, "No such file"):
+            self.files.remove("data/mod_storage/c.txt", "data/mod_storage/nope")
+        with self.assertRaisesRegex(Problem, "--recursive"):
+            self.files.remove("data/mod_storage/c.txt", "data/mod_storage/x")
+        self.assertTrue((self.base / "c.txt").exists())
+        self.files.remove("data/mod_storage/c.txt", "data/mod_storage/c.txt")
+        self.files.remove("data/mod_storage/x", "data/mod_storage/x/a.txt", recursive=True)
+        self.assertEqual(list(self.base.iterdir()), [])
+
+    def test_very_long_line(self):
+        for text in ("ab1+/" * 200000, "token" * 100000):
+            self.assertEqual(redact(text), text)

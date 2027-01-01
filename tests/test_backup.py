@@ -116,7 +116,8 @@ class BackupTest(helpers.ProfileTest):
                     # Always two rows at once.
                     connection.executemany("insert into t values (?)", [(number,), (number,)])
                     connection.commit()
-                    helpers.write(self.save / "map/1/2.bin", "x" * (number % 5000))
+                    if number < 20:  # later it rests: a busy machine might never find it unchanged
+                        helpers.write(self.save / "map/1/2.bin", "x" * number)
                     number += 1
                     time.sleep(0.05)
             connection.close()

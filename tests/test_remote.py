@@ -132,6 +132,46 @@ class RemoteTest(FolderTest):
         self.assertEqual([p.name for p in out.iterdir()], ["servertest.ini"])
         self.assertEqual(self.tool("main", "files", "show", "--tail", "1", "data/Logs/big.txt"), "line 49\n")
 
+    def test_files_of_mods(self):
+        self.install()
+        base = self.data / "mod_storage"
+        tape = self.folder / "Home Video \u78c1\u5e26.txt"
+        tape.write_bytes(b"tape\0" + os.urandom(3 << 20))
+        self.assertIn("(3 MB)", self.tool("writer", "files", "put", str(tape), "data/mod_storage/vhs/"))
+        self.assertEqual((base / "vhs" / tape.name).read_bytes(), tape.read_bytes())
+        for key in ("main", "middle"):
+            self.assertIn("already exists", self.tool(key, "files", "put", str(tape), "data/mod_storage/vhs", code=4))
+            self.tool(key, "files", "put", str(tape), "data/mod_storage/vhs", "--replace")
+            self.tool(key, "files", "put", str(tape), "data/Server/servertest.ini", "--replace", code=5)
+            self.tool(key, "files", "remove", "data/Server/servertest.ini", "--yes", code=5)
+        self.assertIn("may only read", self.tool("reader", "files", "put", str(tape), "data/mod_storage/new", code=5))
+        self.assertIn("may only read", self.tool("reader", "files", "remove", "data/mod_storage/vhs", "-R", "-y", code=5))
+        self.assertIn("connection", self.tool("down", "files", "put", str(tape), "data/mod_storage/new", code=6))
+        self.assertIn("connection", self.tool("down", "files", "remove", "data/mod_storage/vhs", "-y", code=6))
+        self.assertIn("Cannot read", self.tool("main", "files", "put", "nope", "data/mod_storage/new", code=1))
+        # A key never makes the other machine read a file of its own, and a broken transfer leaves nothing.
+        secret = write(self.there / "secret.txt", "x")
+        for line, code in ((f"x files put {secret} data/mod_storage/new", 5),
+                           (f"x files put --sent 9 {'0' * 64} a.txt data/mod_storage/new", 1),
+                           (f"x files put --sent x y a.txt data/mod_storage/new", 1)):
+            done = subprocess.run(["ssh", "--", "writer", line], capture_output=True, input=b"half")
+            self.assertEqual(done.returncode, code, done.stderr)
+        self.assertEqual([p.name for p in base.rglob("*")], ["vhs", tape.name])
+        out = self.folder / "back.txt"
+        self.assertNotIn("Warning", self.tool("main", "files", "get", f"data/mod_storage/vhs/{tape.name}", str(out)))
+        self.assertEqual(out.read_bytes(), tape.read_bytes())
+        write(base / "settings.txt", "a=1\ntoken=abc\n")
+        self.assertIn("not the same", self.tool("main", "files", "get", "data/mod_storage/settings.txt"))
+        self.assertIn("Use --yes", self.tool("middle", "files", "remove", "data/mod_storage/settings.txt", code=1))
+        self.assertIn("Nothing was changed", self.typed("n", "middle", "files", "remove", "data/mod_storage/settings.txt", code=1))
+        self.assertIn("Removed", self.typed("y", "middle", "files", "remove", "data/mod_storage/settings.txt"))
+        self.tool("middle", "files", "remove", "--yes", f"data/mod_storage/vhs/{tape.name}")
+        self.tool("middle", "files", "remove", "--yes", "-R", "data/mod_storage/vhs")
+        self.assertEqual(list(base.iterdir()), [])
+        old = self.there / ".local/bin/pz-server"
+        old.write_text("#!/bin/sh\nexit 2\n")
+        self.assertIn("may be older", self.tool("main", "files", "put", str(tape), "data/mod_storage/", code=2))
+
     def test_export(self):
         self.install()
         write(self.data / "Saves/Multiplayer/servertest/x.bin", "x")

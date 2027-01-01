@@ -2,7 +2,7 @@
 %global pylib %{_datadir}/pz-server
 
 Name:           pz-server
-Version:        0.2.2
+Version:        0.2.3
 Release:        1%{?dist}
 Summary:        Manage Project Zomboid dedicated servers
 
@@ -58,6 +58,11 @@ PYTHONPATH=%{buildroot}%{pylib} %{python3} -m unittest
 %{pylib}/
 
 %changelog
+* Fri Jan 01 2027 Stephen Zhang <git-noreply@swz.dev> - 0.2.3-1
+- Add files put and files remove for what mods keep in mod_storage
+- Say when files get has hidden something in the copy
+- Fix endless work on text files with very long lines
+
 * Thu Dec 31 2026 Stephen Zhang <git-noreply@swz.dev> - 0.2.2-1
 - Add a default server: servers default, and the variable PZ_SERVER
 - Show the last restart when empty in one line; add status --full

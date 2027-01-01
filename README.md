@@ -109,6 +109,8 @@ pending apply
 files list [PATH] [-R]
 files show PATH [--head LINES | --tail LINES]
 files get PATH [TARGET]
+files put FILE PATH [--replace]
+files remove PATH ... [-R] [--yes]
 
 export [settings] [logs] [saves] [-o FILE] [--with-secrets] [-r]
 
@@ -140,7 +142,8 @@ hosts install SERVER
 - `mods enable` turns on mods that are already on the server, and puts them at the end of the load order.
 - `mods remove` also deletes the server's copy of a local mod, and takes a Workshop item off the list once none of its mods is enabled. Files that Steam downloaded stay on the disk.
 - A new server asks for its admin password at the first start, or takes it from `PZ_ADMIN_PASSWORD`.
-- `files` paths start with `data/` or `program/`. Passwords and tokens in text files are hidden unless you add `--show-secrets`; databases, the game's backups, archives, keys and `.env` files are not shown.
+- `files` paths start with `data/` or `program/`. Passwords and tokens in text files are hidden unless you add `--show-secrets`; databases, the game's backups, archives, keys and `.env` files are not shown. If `files get` hid something, the copy is not the same as the original, and a warning says so.
+- `files put` and `files remove` are for the files that mods keep, also while the server runs: see [Files of mods](#files-of-mods).
 - Console commands that need quotes go into single quotes as a whole: `send 'servermsg "Restart in 5 minutes"'`.
 - `status` also shows how many players are online, if the server answers.
 - `start` and `restart` return once players can join, or with a warning after 10 minutes. The server then goes on starting.
@@ -191,6 +194,30 @@ The command returns at once. A program in the background on the server's machine
 - Only one restart or stop can wait. It ends if the server is stopped or restarted in any other way: by `pz-server`, by systemd, or by a crash.
 - After a reboot of the machine nothing waits any more, and `status` says so. The background program is a systemd unit where that is possible: with `run = "systemd"` or `"container"`, for a user with lingering (`loginctl enable-linger`) or for root. Otherwise it is an ordinary process, and ends if your system ends all processes of a user who logs out.
 - **While it waits, new players may be kept out.** After an update of a mod on the Workshop, those who have the new version cannot join until the server has restarted. So if the players who are online stay for long, ask them for a break.
+
+## Files of mods
+Some mods read files from `mod_storage/` in the data folder. `files put` and `files remove` work there and nowhere else: settings, saves and mods have their own commands.
+```bash
+pz-server files put tape.txt data/mod_storage/mymod/             # keeps its name
+pz-server files put tape.txt data/mod_storage/mymod/other.txt    # under another name
+pz-server files remove data/mod_storage/mymod/tape.txt           # asks first
+pz-server files remove -R data/mod_storage/mymod                 # a folder with everything in it
+```
+- The server may go on running. A new file appears in one step and only when all of it has arrived, so a mod never sees half of it. Until then it is called `.pz-server-....part`, in the same folder.
+- Missing folders are made. A file that exists is only replaced with `--replace`.
+- Whoever can read the folder can read the new file, so also a game that runs as another user.
+- `files remove` deletes for good. In scripts it needs `--yes`. If one of several paths cannot be removed, it removes none.
+
+For scripts, these two commands end with:
+
+| Exit code | Meaning |
+|---|---|
+| 0 | done |
+| 1 | anything else, such as no such file, or the file did not arrive completely |
+| 2 | the command was not understood, for example because `pz-server` on the other machine is older than 0.2.3 |
+| 4 | the file exists already, and `--replace` was not given |
+| 5 | not allowed: not in `data/mod_storage/`, or not with this SSH key |
+| 6 | the SSH connection failed. If it broke at the very end, the file may be there nevertheless |
 
 ## Exports
 `export` packs the settings, or the parts that you name, into one `.tar.gz` that only you can read.

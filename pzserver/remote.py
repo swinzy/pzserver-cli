@@ -9,7 +9,7 @@ import tempfile
 from pathlib import Path
 
 from . import __version__
-from .errors import Problem
+from .errors import ConnectionFailed, Problem
 from .single import write_single_file
 
 COMMAND = "~/.local/bin/pz-server"
@@ -34,7 +34,7 @@ class Remote:
 
     def _check(self, code):
         if code == CONNECTION_FAILED:
-            raise Problem(f"The SSH connection to {self.address} failed.")
+            raise ConnectionFailed(f"The SSH connection to {self.address} failed.")
         if code == NOT_FOUND:
             raise Problem(f"{self.command} is not on {self.address}. Copy it there with: "
                           f"pz-server hosts install {self.title}. If it is installed there from a package, use: "
